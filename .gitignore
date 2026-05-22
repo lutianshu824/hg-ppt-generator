@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+*.tmp
+~$*
+
+# Large generated/output files
+templates/standard-color-backup-*.pptx
+templates/composed/
+templates/suguang_recolored.pptx
+templates/standard-color-merged-full.pptx
+templates/standard-color-normalized.pptx
+templates/standard-color-before-full-recolor.pptx
+templates/standard-color-before-normalize.pptx
+autoresearch-pick/slides/
+autoresearch-pick/results.json
+
+# Build-pipeline intermediates — regenerable from template-101.pptx +
+# manual_index.md via the rebuild commands in SKILL.md. Not read at runtime;
+# only slot_index*.json / business_slot_index.json are. ~6MB.
+data/templates_schema.json
+data/templates_classified.json
+data/templates_core_slots.json
+data/templates_tagged.json

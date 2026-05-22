@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>hg-ppt-generator 模板匹配评估面板</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --red: #A32D2D; --red-light: #C84040; --dark: #262626; --gray: #4D4D4D;
+    --gray-light: #B6B6B6; --bg: #F5F5F5; --card: #FFFFFF; --green: #2D7D46;
+    --amber: #C78A20; --border: #E0E0E0;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif; background: var(--bg); color: var(--dark); line-height: 1.5; }
+  .header { background: var(--red); color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  .header h1 { font-size: 18px; font-weight: 600; letter-spacing: 0.5px; }
+  .header .meta { font-size: 13px; opacity: 0.9; }
+  .toolbar { background: #fff; border-bottom: 1px solid var(--border); padding: 10px 24px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .toolbar select, .toolbar button { padding: 6px 14px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; cursor: pointer; background: #fff; }
+  .toolbar button.primary { background: var(--red); color: #fff; border-color: var(--red); font-weight: 600; }
+  .toolbar button.primary:hover { background: var(--red-light); }
+  .toolbar button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .summary-bar { display: flex; gap: 16px; padding: 12px 24px; background: #fff; border-bottom: 1px solid var(--border); }
+  .stat { text-align: center; min-width: 80px; }
+  .stat .val { font-size: 28px; font-weight: 700; color: var(--red); }
+  .stat .lbl { font-size: 11px; color: var(--gray); text-transform: uppercase; }
+  .stat.good .val { color: var(--green); }
+  .stat.bad .val { color: #C84040; }
+  .container { max-width: 1400px; margin: 0 auto; padding: 20px 24px; }
+  .test-case { background: var(--card); border-radius: 8px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); overflow: hidden; }
+  .tc-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
+  .tc-header:hover { background: #FAFAFA; }
+  .tc-id { font-weight: 700; font-size: 13px; color: var(--red); min-width: 32px; }
+  .tc-name { font-weight: 600; font-size: 15px; flex: 1; margin: 0 12px; }
+  .tc-scenario { font-size: 12px; color: var(--gray); margin-right: 12px; }
+  .tc-req { font-size: 11px; font-family: 'SF Mono', 'Consolas', monospace; background: #F2F2F2; padding: 3px 8px; border-radius: 3px; }
+  .tc-verdict { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 3px; min-width: 60px; text-align: center; }
+  .tc-verdict.good { background: #E8F5E9; color: var(--green); }
+  .tc-verdict.bad { background: #FFEBEE; color: var(--red); }
+  .tc-verdict.none { background: #FFF8E1; color: var(--amber); }
+  .tc-body { display: none; padding: 16px; }
+  .tc-body.open { display: block; }
+  .candidates { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+  .candidate { border: 2px solid var(--border); border-radius: 6px; padding: 14px; position: relative; transition: border-color 0.2s; }
+  .candidate.selected-good { border-color: var(--green); background: #F8FDF8; }
+  .candidate.selected-bad { border-color: var(--red); background: #FFF8F8; }
+  .candidate .rank { position: absolute; top: -10px; right: 12px; background: var(--red); color: #fff; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; z-index: 1; }
+  .candidate { display: flex; gap: 14px; }
+  .cand-preview { flex: 0 0 220px; cursor: pointer; border-radius: 4px; overflow: hidden; border: 1px solid var(--border); background: #F9F9F9; min-height: 120px; display: flex; align-items: center; justify-content: center; }
+  .cand-preview img { width: 100%; height: auto; display: block; transition: transform 0.2s; }
+  .cand-preview:hover img { transform: scale(1.02); }
+  .cand-info { flex: 1; min-width: 0; }
+  .img-fallback { font-size: 12px; color: var(--gray-light); text-align: center; padding: 20px; }
+  .candidate .slide-idx { font-size: 20px; font-weight: 700; color: var(--red); }
+  .candidate .slide-name { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+  .candidate .score-badge { display: inline-block; font-size: 13px; font-weight: 700; padding: 2px 8px; border-radius: 3px; margin-bottom: 8px; }
+  .score-plus { background: #E8F5E9; color: var(--green); }
+  .score-minus { background: #FFEBEE; color: var(--red); }
+  .candidate .reasons { font-size: 11px; color: var(--gray); margin-bottom: 8px; line-height: 1.6; }
+  .candidate .features { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 11px; }
+  .candidate .features .feat { display: flex; justify-content: space-between; }
+  .candidate .features .feat .key { color: var(--gray); }
+  .candidate .features .feat .val { font-weight: 600; font-family: monospace; }
+  .candidate .slot-keys { font-size: 10px; color: var(--gray-light); margin-top: 6px; word-break: break-all; }
+  .judge-btns { display: flex; gap: 8px; margin-top: 10px; }
+  .judge-btns button { flex: 1; padding: 6px; border-radius: 4px; border: 1px solid var(--border); font-size: 12px; cursor: pointer; font-weight: 600; }
+  .judge-btns .btn-good { background: #fff; color: var(--green); border-color: var(--green); }
+  .judge-btns .btn-good:hover, .judge-btns .btn-good.active { background: var(--green); color: #fff; }
+  .judge-btns .btn-bad { background: #fff; color: var(--red); border-color: var(--red); }
+  .judge-btns .btn-bad:hover, .judge-btns .btn-bad.active { background: var(--red); color: #fff; }
+  .chart-container { background: var(--card); border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .chart-container h2 { font-size: 15px; margin-bottom: 12px; color: var(--gray); }
+  .hidden { display: none; }
+  .empty-state { text-align: center; padding: 60px; color: var(--gray); }
+  .empty-state p { margin: 8px 0; }
+  .experiment-log { margin-top: 24px; }
+  .experiment-log h2 { font-size: 15px; margin-bottom: 12px; }
+  .exp-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .exp-table th { background: #F2F2F2; padding: 8px 12px; text-align: left; font-weight: 600; }
+  .exp-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .exp-table .status-keep { color: var(--green); font-weight: 600; }
+  .exp-table .status-discard { color: var(--gray); }
+  .exp-table .status-baseline { color: var(--dark); }
+  /* Lightbox */
+  .lightbox { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.88); z-index: 9999; cursor: pointer; align-items: center; justify-content: center; flex-direction: column; }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 92%; max-height: 85%; border-radius: 6px; box-shadow: 0 8px 40px rgba(0,0,0,0.5); }
+  .lightbox .lb-info { color: #fff; font-size: 13px; margin-top: 12px; opacity: 0.8; }
+  .lightbox .lb-close { position: absolute; top: 16px; right: 24px; color: #fff; font-size: 32px; cursor: pointer; opacity: 0.7; }
+  .lightbox .lb-close:hover { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="lightbox" id="lightbox" onclick="closeLightbox()">
+  <span class="lb-close">&times;</span>
+  <img id="lbImg" src="" alt="">
+  <div class="lb-info" id="lbInfo"></div>
+</div>
+
+<div class="header">
+  <div>
+    <h1>hg-ppt-generator 模板匹配评估</h1>
+    <div class="meta">pick_template.py 优化实验 — 20个测试用例 × 177页模板</div>
+  </div>
+  <div class="meta" id="expStatus">就绪</div>
+</div>
+
+<div class="toolbar">
+  <label style="font-size:13px;font-weight:600;">实验:</label>
+  <select id="expSelect" onchange="switchExperiment()"><option value="0">实验 #0 (基线)</option></select>
+  <button onclick="location.reload()" class="primary">🔄 刷新匹配结果</button>
+  <button id="btnSave" onclick="saveJudgments()" disabled>💾 保存本轮评估</button>
+  <button id="btnNextExp" onclick="confirmNextExperiment()" disabled style="background:#E8F5E9;color:var(--green);border-color:var(--green);">→ 确认进入下一轮</button>
+  <button onclick="loadSavedExperiments()" style="font-size:12px;">📂 加载历史实验</button>
+  <span style="font-size:12px;color:var(--gray);margin-left:8px;" id="toolbarHint">终端运行 run_eval.py → 刷新 → 人工评估 → 保存 → 修改代码 → 下一轮</span>
+</div>
+
+<div class="summary-bar" id="summaryBar">
+  <div class="stat"><div class="val" id="statTotal">-</div><div class="lbl">测试用例</div></div>
+  <div class="stat good"><div class="val" id="statGood">-</div><div class="lbl">匹配正确</div></div>
+  <div class="stat bad"><div class="val" id="statBad">-</div><div class="lbl">匹配错误</div></div>
+  <div class="stat"><div class="val" id="statRate">-</div><div class="lbl">准确率</div></div>
+  <div class="stat"><div class="val" id="statPending">-</div><div class="lbl">待评估</div></div>
+</div>
+
+<div class="container">
+  <div class="chart-container" id="chartContainer" style="display:none;">
+    <h2>实验得分趋势</h2>
+    <canvas id="scoreChart" height="80"></canvas>
+  </div>
+
+  <div id="testCases"></div>
+
+  <div class="experiment-log" id="expLog" style="display:none;">
+    <h2>实验记录</h2>
+    <table class="exp-table">
+      <thead><tr><th>#</th><th>得分</th><th>准确率</th><th>状态</th><th>描述</th></tr></thead>
+      <tbody id="expLogBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+// ===== STATE =====
+let allResults = null;       // raw results from run_eval.py
+let judgments = {};          // {testCaseId: {bestSlideIdx: N, verdict: 'good'|'bad'}}
+let experiments = [];        // [{id, score, maxScore, passRate, status, description, judgments}]
+let currentExpId = 0;
+
+// ===== LOAD DATA =====
+async function loadResults() {
+  try {
+    const resp = await fetch('results.json');
+    allResults = await resp.json();
+    document.getElementById('statTotal').textContent = allResults.test_cases.length;
+    renderAll();
+  } catch(e) {
+    document.getElementById('testCases').innerHTML = `<div class="empty-state"><p>⚠ 尚未运行基线实验</p><p style="font-size:13px;color:var(--gray);">点击"运行基线实验"按钮生成 results.json</p></div>`;
+  }
+}
+
+// ===== RENDER =====
+function renderAll() {
+  if (!allResults) return;
+  renderSummary();
+  renderTestCases();
+  renderChart();
+  renderExpLog();
+}
+
+function renderSummary() {
+  const total = allResults.test_cases.length;
+  let good = 0, bad = 0, pending = total;
+  if (judgments && Object.keys(judgments).length > 0) {
+    good = Object.values(judgments).filter(j => j.verdict === 'good').length;
+    bad = Object.values(judgments).filter(j => j.verdict === 'bad').length;
+    pending = total - good - bad;
+  }
+  document.getElementById('statGood').textContent = good;
+  document.getElementById('statBad').textContent = bad;
+  document.getElementById('statPending').textContent = pending;
+  const rate = (good + bad) > 0 ? Math.round(good / (good + bad) * 100) : '-';
+  document.getElementById('statRate').textContent = rate === '-' ? '-' : rate + '%';
+
+  // enable save button if any judgments made
+  document.getElementById('btnSave').disabled = (Object.keys(judgments).length === 0);
+  document.getElementById('btnNextExp').disabled = (pending > 0 || Object.keys(judgments).length === 0);
+  if (pending === 0 && Object.keys(judgments).length > 0) {
+    document.getElementById('toolbarHint').textContent = '全部评估完成，可保存并进入下一轮';
+  }
+}
+
+function renderTestCases() {
+  const container = document.getElementById('testCases');
+  container.innerHTML = allResults.test_cases.map(tc => {
+    const j = judgments[tc.id] || null;
+    const verdictClass = j ? j.verdict : 'none';
+    const verdictText = j ? (j.verdict === 'good' ? '✓ 正确' : '✗ 错误') : '待评估';
+    const isOpen = j ? false : true; // auto-collapse judged ones
+
+    return `
+    <div class="test-case" id="tc-${tc.id}">
+      <div class="tc-header" onclick="toggleTC('${tc.id}')">
+        <span class="tc-id">${tc.id}</span>
+        <span class="tc-name">${tc.name}</span>
+        <span class="tc-scenario">${tc.scenario}</span>
+        <span class="tc-req">${JSON.stringify(tc.req)}</span>
+        <span style="flex:1;"></span>
+        <span class="tc-verdict ${verdictClass}">${verdictText}</span>
+      </div>
+      <div class="tc-body ${isOpen ? 'open' : ''}">
+        <div style="font-size:12px;color:var(--gray);margin-bottom:8px;">候选模板池: ${tc.total_candidates} 页 | 显示 Top 3</div>
+        <div class="candidates">
+          ${tc.candidates.map((c, i) => renderCandidate(tc.id, c, i, j)).join('')}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function slideImg(slideIdx) {
+  const page = String(slideIdx + 1).padStart(3, '0');
+  return `slides/slide-${page}.png`;
+}
+
+function renderCandidate(tcId, c, idx, judgment) {
+  const isSelected = judgment && judgment.bestSlideIdx === c.slide_idx;
+  const selClass = isSelected ? (judgment.verdict === 'good' ? 'selected-good' : 'selected-bad') : '';
+  const scoreClass = c.score >= 0 ? 'score-plus' : 'score-minus';
+  const img = slideImg(c.slide_idx);
+  return `
+    <div class="candidate ${selClass}" id="cand-${tcId}-${idx}">
+      <div class="rank">#${idx + 1}</div>
+      <div class="cand-preview" onclick="openLightbox('${img}', ${c.slide_idx}, '${c.name.replace(/'/g, "\\'")}')">
+        <img src="${img}" alt="Slide ${c.slide_idx}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=img-fallback>Slide ${c.slide_idx}<br>预览不可用</div>'">
+      </div>
+      <div class="cand-info">
+        <div class="slide-idx">Slide ${c.slide_idx}</div>
+        <div class="slide-name">${c.name}</div>
+        <span class="score-badge ${scoreClass}">得分 ${c.score > 0 ? '+' : ''}${c.score}</span>
+        <div class="reasons">${c.reasons.join(' · ')}</div>
+        <div class="features">
+          <div class="feat"><span class="key">标题容纳</span><span class="val">${c.features.title_max_chars}字</span></div>
+          <div class="feat"><span class="key">KPI数</span><span class="val">${c.features.kpi_count}</span></div>
+          <div class="feat"><span class="key">目录项</span><span class="val">${c.features.toc_item_count}</span></div>
+          <div class="feat"><span class="key">时间线组</span><span class="val">${c.features.timeline_label_count}</span></div>
+          <div class="feat"><span class="key">槽位总数</span><span class="val">${c.slot_count}</span></div>
+          <div class="feat"><span class="key">子类型</span><span class="val">${JSON.stringify(c.features.subtypes)}</span></div>
+        </div>
+        <div class="slot-keys">槽键: ${c.slot_keys.join(', ')}</div>
+        <div class="judge-btns">
+          <button class="btn-good ${isSelected && judgment.verdict === 'good' ? 'active' : ''}" onclick="judge('${tcId}', ${c.slide_idx}, 'good', ${idx})">✓ 选对了</button>
+          <button class="btn-bad ${isSelected && judgment.verdict === 'bad' ? 'active' : ''}" onclick="judge('${tcId}', ${c.slide_idx}, 'bad', ${idx})">✗ 选错了</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openLightbox(src, slideIdx, name) {
+  document.getElementById('lbImg').src = src;
+  document.getElementById('lbInfo').textContent = `Slide ${slideIdx} — ${name}`;
+  document.getElementById('lightbox').classList.add('open');
+  event.stopPropagation();
+}
+function closeLightbox() {
+  document.getElementById('lightbox').classList.remove('open');
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+
+function toggleTC(id) {
+  const body = document.querySelector(`#tc-${id} .tc-body`);
+  body.classList.toggle('open');
+}
+
+function judge(tcId, slideIdx, verdict, candIdx) {
+  judgments[tcId] = { bestSlideIdx: slideIdx, verdict, candIdx };
+  renderAll();
+}
+
+// ===== LOAD SAVED EXPERIMENTS =====
+function loadSavedExperiments() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json';
+  input.onchange = (e) => {
+    const file = e.target.files[0];
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (data.experiments) {
+          experiments = data.experiments;
+          currentExpId = data.currentExpId || experiments.length;
+          updateExpSelect();
+          document.getElementById('expSelect').value = experiments[experiments.length - 1].id;
+          judgments = experiments[experiments.length - 1].judgments || {};
+          renderAll();
+          document.getElementById('toolbarHint').textContent = `已加载 ${experiments.length} 轮实验记录`;
+        }
+      } catch(err) { alert('文件格式错误'); }
+    };
+    reader.readAsText(file);
+  };
+  input.click();
+}
+
+function saveJudgments() {
+  if (Object.keys(judgments).length === 0) return;
+  const good = Object.values(judgments).filter(j => j.verdict === 'good').length;
+  const total = Object.values(judgments).length;
+  const rate = Math.round(good / total * 100);
+
+  experiments.push({
+    id: currentExpId,
+    score: good,
+    maxScore: total,
+    passRate: rate,
+    status: currentExpId === 0 ? 'baseline' : 'keep',
+    description: currentExpId === 0 ? '原始 pick_template.py — 基线' : `实验 #${currentExpId}`,
+    judgments: JSON.parse(JSON.stringify(judgments)),
+    timestamp: new Date().toISOString(),
+  });
+
+  // Save to localStorage
+  localStorage.setItem('autoresearch_experiments', JSON.stringify(experiments));
+  localStorage.setItem('autoresearch_current_exp', currentExpId);
+
+  // Advance
+  currentExpId++;
+  localStorage.setItem('autoresearch_current_exp', currentExpId);
+  judgments = {};
+  renderAll();
+  updateExpSelect();
+
+  document.getElementById('toolbarHint').textContent = `评估已保存。实验 #${currentExpId-1} 准确率: ${rate}%。请修改 pick_template.py，然后重新运行评估。`;
+  document.getElementById('btnSave').disabled = true;
+  document.getElementById('btnNextExp').disabled = true;
+
+  // Save to download file
+  downloadResults();
+}
+
+function confirmNextExperiment() {
+  if (Object.values(judgments).length < allResults.test_cases.length) {
+    alert('还有测试用例未评估，请完成所有评估后再进入下一轮。');
+    return;
+  }
+  saveJudgments();
+}
+
+function downloadResults() {
+  const data = {
+    skill: 'hg-ppt-generator/pick_template',
+    experiments,
+    currentExpId,
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'experiments.json'; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ===== CHART =====
+let scoreChart = null;
+function renderChart() {
+  if (experiments.length === 0) {
+    document.getElementById('chartContainer').style.display = 'none';
+    return;
+  }
+  document.getElementById('chartContainer').style.display = 'block';
+  const ctx = document.getElementById('scoreChart').getContext('2d');
+  const labels = experiments.map(e => `#${e.id}`);
+  const rates = experiments.map(e => e.passRate);
+  const colors = experiments.map(e => {
+    if (e.status === 'baseline') return '#4D4D4D';
+    if (e.status === 'keep') return '#2D7D46';
+    return '#C84040';
+  });
+
+  if (scoreChart) scoreChart.destroy();
+  scoreChart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: '准确率 %',
+        data: rates,
+        borderColor: '#A32D2D',
+        backgroundColor: 'rgba(163,45,45,0.1)',
+        pointBackgroundColor: colors,
+        pointRadius: 6,
+        pointHoverRadius: 8,
+        borderWidth: 2,
+        tension: 0.1,
+        fill: true,
+      }],
+    },
+    options: {
+      responsive: true,
+      scales: {
+        y: { min: 0, max: 100, ticks: { callback: v => v + '%' } },
+        x: { title: { display: true, text: '实验编号' } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: ctx => {
+              const e = experiments[ctx.dataIndex];
+              return `${e.passRate}% (${e.score}/${e.maxScore}) — ${e.status}`;
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+function renderExpLog() {
+  if (experiments.length === 0) {
+    document.getElementById('expLog').style.display = 'none';
+    return;
+  }
+  document.getElementById('expLog').style.display = 'block';
+  document.getElementById('expLogBody').innerHTML = experiments.map(e => `
+    <tr>
+      <td><strong>#${e.id}</strong></td>
+      <td>${e.score}/${e.maxScore}</td>
+      <td><strong>${e.passRate}%</strong></td>
+      <td><span class="status-${e.status}">${e.status}</span></td>
+      <td>${e.description}</td>
+    </tr>`).join('');
+}
+
+function updateExpSelect() {
+  const sel = document.getElementById('expSelect');
+  sel.innerHTML = experiments.map(e => `<option value="${e.id}">实验 #${e.id} (${e.passRate}% — ${e.status})</option>`).join('');
+  if (experiments.length > 0) {
+    sel.value = experiments[experiments.length - 1].id;
+  }
+}
+
+function switchExperiment() {
+  const id = parseInt(document.getElementById('expSelect').value);
+  const exp = experiments.find(e => e.id === id);
+  if (exp) {
+    judgments = exp.judgments || {};
+    currentExpId = id;
+    renderAll();
+    document.getElementById('toolbarHint').textContent = `查看历史实验 #${id}: ${exp.description}`;
+  }
+}
+
+// ===== INIT =====
+const EMBEDDED_RESULTS = {"template_summary": {"total_slides": 177, "categories": {"cover": 5, "toc": 5, "dashboard": 15, "framework": 53, "text_list": 20, "timeline": 21, "multi_column": 19, "chart_text": 14, "comparison": 1, "team": 3, "chart_heavy": 15, "closing": 6}}, "test_cases": [{"id": "A1", "name": "封面-标准", "scenario": "标准封面页，标题14字", "req": {"category": "cover", "title_chars": 14}, "candidates": [{"slide_idx": 103, "score": 120, "reasons": ["category_match", "title_fits(16>=14)"], "name": "封面变体3", "category": "cover", "slot_count": 2, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 1, "subtitle": 1}}, "slot_keys": ["title", "subtitle_1"]}, {"slide_idx": 0, "score": 90, "reasons": ["category_match", "title_short(9<14)"], "name": "封面", "category": "cover", "slot_count": 3, "features": {"title_max_chars": 9, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 2, "body_small": 1}}, "slot_keys": ["title", "subtitle_1", "body_small_1"]}, {"slide_idx": 104, "score": 86, "reasons": ["category_match", "title_short(7<14)"], "name": "封面变体4", "category": "cover", "slot_count": 2, "features": {"title_max_chars": 7, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 1, "subtitle": 1}}, "slot_keys": ["title", "subtitle_1"]}], "total_candidates": 5}, {"id": "A2", "name": "目录-4章", "scenario": "4章节目录，标题12字", "req": {"category": "toc", "item_count": 4, "title_chars": 12}, "candidates": [{"slide_idx": 1, "score": 144, "reasons": ["category_match", "title_fits(16>=12)", "items_over(6)"], "name": "目录", "category": "toc", "slot_count": 7, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 6, "timeline_label_count": 0, "subtypes": {"body": 4, "body_small": 2, "title": 1}}, "slot_keys": ["title", "toc_item_1", "toc_item_2", "toc_item_3", "toc_item_4", "toc_item_5", "toc_item_6"]}, {"slide_idx": 105, "score": 104, "reasons": ["category_match", "title_short(2<12)", "items_over(6)"], "name": "目录变体1", "category": "toc", "slot_count": 7, "features": {"title_max_chars": 2, "kpi_count": 0, "toc_item_count": 6, "timeline_label_count": 0, "subtypes": {"subtitle": 6, "title": 1}}, "slot_keys": ["title", "toc_item_1", "toc_item_2", "toc_item_3", "toc_item_4", "toc_item_5", "toc_item_6"]}, {"slide_idx": 107, "score": 98, "reasons": ["category_match", "title_short(2<12)", "items_over(8)"], "name": "目录变体3", "category": "toc", "slot_count": 9, "features": {"title_max_chars": 2, "kpi_count": 0, "toc_item_count": 8, "timeline_label_count": 0, "subtypes": {"subtitle": 8, "title": 1}}, "slot_keys": ["title", "toc_item_1", "toc_item_2", "toc_item_3", "toc_item_4", "toc_item_5", "toc_item_6", "toc_item_7", "toc_item_8"]}], "total_candidates": 5}, {"id": "A3", "name": "Dashboard-4KPI", "scenario": "4个KPI看板，标题16字", "req": {"category": "dashboard", "kpi_count": 4, "title_chars": 16}, "candidates": [{"slide_idx": 7, "score": 170, "reasons": ["category_match", "title_fits(18>=16)", "kpi_exact(4)"], "name": "用户增长", "category": "dashboard", "slot_count": 8, "features": {"title_max_chars": 18, "kpi_count": 4, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 5, "caption": 1, "subtitle": 1, "body": 1}}, "slot_keys": ["title", "kpi_value_1", "kpi_value_2", "kpi_value_3", "kpi_value_4", "caption_1", "subtitle_1", "body_1"]}, {"slide_idx": 81, "score": 75, "reasons": ["category_match", "title_fits(18>=16)", "kpi_short(1<4)"], "name": "人力资源", "category": "dashboard", "slot_count": 21, "features": {"title_max_chars": 18, "kpi_count": 1, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 13, "subtitle": 4, "title": 2, "body": 2}}, "slot_keys": ["title", "kpi_value_1", "label_1", "label_2", "label_3", "label_4", "subtitle_1", "subtitle_2", "subtitle_3", "subtitle_4", "label_5", "label_6"]}, {"slide_idx": 9, "score": 60, "reasons": ["category_match", "title_fits(19>=16)", "kpi_short(0<4)"], "name": "营收业绩", "category": "dashboard", "slot_count": 16, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body_small": 5, "subtitle": 4, "label": 4, "caption": 2, "title": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "body_small_3", "body_small_4", "caption_1", "caption_2", "subtitle_1", "label_1", "subtitle_2", "label_2", "subtitle_3"]}], "total_candidates": 15}, {"id": "A4", "name": "Timeline-5阶段", "scenario": "5阶段时间线，标题14字", "req": {"category": "timeline", "item_count": 5, "title_chars": 14}, "candidates": [{"slide_idx": 5, "score": 170, "reasons": ["category_match", "title_fits(18>=14)", "items_exact(5)"], "name": "品牌建设", "category": "timeline", "slot_count": 27, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"subtitle": 11, "label": 10, "caption": 4, "title": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_2_1", "timeline_label_3_1", "timeline_label_4_1", "timeline_label_5_1", "timeline_label_6_1", "timeline_label_6_2", "timeline_label_6_3", "timeline_label_6_4", "timeline_label_6_5", "subtitle_1"]}, {"slide_idx": 24, "score": 170, "reasons": ["category_match", "title_fits(17>=14)", "items_exact(5)"], "name": "产品研发全链路", "category": "timeline", "slot_count": 26, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"label": 23, "title": 1, "body": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_1_4", "timeline_label_1_5", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "timeline_label_3_1", "timeline_label_3_2"]}, {"slide_idx": 37, "score": 170, "reasons": ["category_match", "title_fits(17>=14)", "items_exact(5)"], "name": "活动策划", "category": "timeline", "slot_count": 18, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"label": 10, "body": 5, "title": 1, "caption": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_1_4", "timeline_label_1_5", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "timeline_label_2_5", "caption_1"]}], "total_candidates": 21}, {"id": "A5", "name": "MultiColumn-4卡片", "scenario": "4列卡片布局，标题14字", "req": {"category": "multi_column", "item_count": 4, "title_chars": 14}, "candidates": [{"slide_idx": 59, "score": 170, "reasons": ["category_match", "title_fits(18>=14)", "items_exact(4)"], "name": "5大用户价值", "category": "multi_column", "slot_count": 12, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"caption": 4, "subtitle": 4, "label": 2, "title": 1, "body": 1}}, "slot_keys": ["title", "card_1_title", "card_1_caption", "card_1_caption_2", "card_1_title_2_1", "card_1_title_2_2", "card_1_body", "card_2_title_1", "card_2_title_2", "card_2_caption", "card_2_caption_2", "card_2_title"]}, {"slide_idx": 34, "score": 144, "reasons": ["category_match", "title_fits(21>=14)", "items_over(6)"], "name": "4步IP变现", "category": "multi_column", "slot_count": 15, "features": {"title_max_chars": 21, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 6, "caption": 4, "body_small": 3, "title": 1, "body": 1}}, "slot_keys": ["title", "card_1_caption_1", "card_1_caption_2", "card_1_caption_3", "card_1_caption_4", "card_1_title_1", "card_1_title_2", "card_1_title_3", "card_1_body", "card_1_title_2_1", "card_1_title_2_2", "card_2_body"]}, {"slide_idx": 53, "score": 141, "reasons": ["category_match", "title_fits(19>=14)", "items_over(7)"], "name": "6大核心策略", "category": "multi_column", "slot_count": 18, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 7, "subtitle": 6, "body_small": 3, "caption": 2}}, "slot_keys": ["title", "card_1_body", "card_1_caption_1", "card_1_caption_2", "card_1_body_2_1", "card_1_body_2_2", "card_1_title_1", "card_1_title_2", "card_1_title_2_1", "card_1_title_2_2", "card_1_title_3_1", "card_1_title_3_2"]}], "total_candidates": 19}, {"id": "A6", "name": "Framework-复杂架构", "scenario": "复杂架构图，20字标题+label需求", "req": {"category": "framework", "title_chars": 20, "must_have_subtypes": ["label"]}, "candidates": [{"slide_idx": 45, "score": 130, "reasons": ["category_match", "title_fits(20>=20)"], "name": "增长引擎", "category": "framework", "slot_count": 8, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 5, "title": 1, "subtitle": 1, "body_small": 1}}, "slot_keys": ["title", "label_1", "label_2", "label_3", "subtitle_1", "label_4", "label_5", "body_small_1"]}, {"slide_idx": 47, "score": 130, "reasons": ["category_match", "title_fits(20>=20)"], "name": "客户漏斗", "category": "framework", "slot_count": 19, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 8, "subtitle": 6, "caption": 3, "title": 1, "body_small": 1}}, "slot_keys": ["title", "label_1", "subtitle_1", "subtitle_2", "caption_1", "label_2", "body_small_1", "label_3", "subtitle_3", "label_4", "label_5", "subtitle_4"]}, {"slide_idx": 76, "score": 130, "reasons": ["category_match", "title_fits(20>=20)"], "name": "行业平台", "category": "framework", "slot_count": 15, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 10, "body_small": 3, "title": 1, "body": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "label_1", "label_2", "body_1", "label_3", "label_4", "label_5", "label_6", "label_7", "label_8"]}], "total_candidates": 53}, {"id": "A7", "name": "结束页-标准", "scenario": "标准结束页，18字感谢语", "req": {"category": "closing", "title_chars": 18}, "candidates": [{"slide_idx": 95, "score": 96, "reasons": ["category_match", "title_short(16<18)"], "name": "结束语", "category": "closing", "slot_count": 1, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 1}}, "slot_keys": ["title"]}, {"slide_idx": 96, "score": 96, "reasons": ["category_match", "title_short(16<18)"], "name": "结束语", "category": "closing", "slot_count": 1, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 1}}, "slot_keys": ["title"]}, {"slide_idx": 97, "score": 96, "reasons": ["category_match", "title_short(16<18)"], "name": "结束语", "category": "closing", "slot_count": 1, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 1}}, "slot_keys": ["title"]}], "total_candidates": 6}, {"id": "B1", "name": "Dashboard-6KPI超量", "scenario": "6个KPI，多数模板只有3-4个KPI槽", "req": {"category": "dashboard", "kpi_count": 6, "title_chars": 10}, "candidates": [{"slide_idx": 7, "score": 90, "reasons": ["category_match", "title_fits(18>=10)", "kpi_short(4<6)"], "name": "用户增长", "category": "dashboard", "slot_count": 8, "features": {"title_max_chars": 18, "kpi_count": 4, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 5, "caption": 1, "subtitle": 1, "body": 1}}, "slot_keys": ["title", "kpi_value_1", "kpi_value_2", "kpi_value_3", "kpi_value_4", "caption_1", "subtitle_1", "body_1"]}, {"slide_idx": 81, "score": 45, "reasons": ["category_match", "title_fits(18>=10)", "kpi_short(1<6)"], "name": "人力资源", "category": "dashboard", "slot_count": 21, "features": {"title_max_chars": 18, "kpi_count": 1, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 13, "subtitle": 4, "title": 2, "body": 2}}, "slot_keys": ["title", "kpi_value_1", "label_1", "label_2", "label_3", "label_4", "subtitle_1", "subtitle_2", "subtitle_3", "subtitle_4", "label_5", "label_6"]}, {"slide_idx": 9, "score": 30, "reasons": ["category_match", "title_fits(19>=10)", "kpi_short(0<6)"], "name": "营收业绩", "category": "dashboard", "slot_count": 16, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body_small": 5, "subtitle": 4, "label": 4, "caption": 2, "title": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "body_small_3", "body_small_4", "caption_1", "caption_2", "subtitle_1", "label_1", "subtitle_2", "label_2", "subtitle_3"]}], "total_candidates": 15}, {"id": "B2", "name": "Timeline-8阶段超量", "scenario": "8阶段时间线，模板最多6阶段", "req": {"category": "timeline", "item_count": 8, "title_chars": 12}, "candidates": [{"slide_idx": 42, "score": 110, "reasons": ["category_match", "title_fits(13>=12)", "items_short(7<8)"], "name": "原型开发", "category": "timeline", "slot_count": 22, "features": {"title_max_chars": 13, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 7, "subtypes": {"label": 10, "caption": 8, "body_small": 2, "title": 1, "body": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "timeline_label_2_5", "timeline_label_2_6", "timeline_label_2_7", "body_1"]}, {"slide_idx": 73, "score": 100, "reasons": ["category_match", "title_fits(19>=12)", "items_short(6<8)"], "name": "7天学习", "category": "timeline", "slot_count": 18, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 6, "subtypes": {"label": 8, "caption": 7, "title": 1, "body": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "timeline_label_2_5", "timeline_label_2_6", "body_1", "caption_1", "body_small_1"]}, {"slide_idx": 5, "score": 90, "reasons": ["category_match", "title_fits(18>=12)", "items_short(5<8)"], "name": "品牌建设", "category": "timeline", "slot_count": 27, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"subtitle": 11, "label": 10, "caption": 4, "title": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_2_1", "timeline_label_3_1", "timeline_label_4_1", "timeline_label_5_1", "timeline_label_6_1", "timeline_label_6_2", "timeline_label_6_3", "timeline_label_6_4", "timeline_label_6_5", "subtitle_1"]}], "total_candidates": 21}, {"id": "B3", "name": "MultiColumn-6卡片边界", "scenario": "6列卡片，模板最多5-6列", "req": {"category": "multi_column", "item_count": 6, "title_chars": 10}, "candidates": [{"slide_idx": 34, "score": 170, "reasons": ["category_match", "title_fits(21>=10)", "items_exact(6)"], "name": "4步IP变现", "category": "multi_column", "slot_count": 15, "features": {"title_max_chars": 21, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 6, "caption": 4, "body_small": 3, "title": 1, "body": 1}}, "slot_keys": ["title", "card_1_caption_1", "card_1_caption_2", "card_1_caption_3", "card_1_caption_4", "card_1_title_1", "card_1_title_2", "card_1_title_3", "card_1_body", "card_1_title_2_1", "card_1_title_2_2", "card_2_body"]}, {"slide_idx": 53, "score": 147, "reasons": ["category_match", "title_fits(19>=10)", "items_over(7)"], "name": "6大核心策略", "category": "multi_column", "slot_count": 18, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 7, "subtitle": 6, "body_small": 3, "caption": 2}}, "slot_keys": ["title", "card_1_body", "card_1_caption_1", "card_1_caption_2", "card_1_body_2_1", "card_1_body_2_2", "card_1_title_1", "card_1_title_2", "card_1_title_2_1", "card_1_title_2_2", "card_1_title_3_1", "card_1_title_3_2"]}, {"slide_idx": 52, "score": 134, "reasons": ["category_match", "title_short(2<10)", "items_exact(6)"], "name": "4步个人IP", "category": "multi_column", "slot_count": 13, "features": {"title_max_chars": 2, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"caption": 6, "title": 5, "body": 1, "body_small": 1}}, "slot_keys": ["title", "card_1_body", "card_1_caption_1", "card_1_caption_2", "card_2_caption", "card_3_caption", "card_3_caption_2", "card_4_body", "card_4_caption", "title_1", "title_2", "title_3"]}], "total_candidates": 19}, {"id": "B4", "name": "长标题40字", "scenario": "40字超长标题，极少数模板能容纳", "req": {"category": "framework", "title_chars": 40}, "candidates": [{"slide_idx": 3, "score": 64, "reasons": ["category_match", "title_short(22<40)"], "name": "业务生态架构", "category": "framework", "slot_count": 17, "features": {"title_max_chars": 22, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"caption": 13, "body_small": 3, "title": 1}}, "slot_keys": ["title", "caption_1", "caption_2", "body_small_1", "caption_3", "caption_4", "caption_5", "caption_6", "caption_7", "caption_8", "body_small_2", "body_small_3"]}, {"slide_idx": 82, "score": 62, "reasons": ["category_match", "title_short(21<40)"], "name": "用户体验地图", "category": "framework", "slot_count": 11, "features": {"title_max_chars": 21, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 4, "body_small": 3, "caption": 2, "label": 2}}, "slot_keys": ["title", "body_small_1", "body_small_2", "caption_1", "title_1", "title_2", "title_3", "caption_2", "body_small_3", "label_1", "label_2"]}, {"slide_idx": 45, "score": 60, "reasons": ["category_match", "title_short(20<40)"], "name": "增长引擎", "category": "framework", "slot_count": 8, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 5, "title": 1, "subtitle": 1, "body_small": 1}}, "slot_keys": ["title", "label_1", "label_2", "label_3", "subtitle_1", "label_4", "label_5", "body_small_1"]}], "total_candidates": 53}, {"id": "B5", "name": "短标题6字", "scenario": "6字短标题，几乎所有模板都能容纳，看其他特征权重是否正常", "req": {"category": "dashboard", "kpi_count": 3, "title_chars": 6}, "candidates": [{"slide_idx": 7, "score": 145, "reasons": ["category_match", "title_fits(18>=6)", "kpi_over(4>3)"], "name": "用户增长", "category": "dashboard", "slot_count": 8, "features": {"title_max_chars": 18, "kpi_count": 4, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 5, "caption": 1, "subtitle": 1, "body": 1}}, "slot_keys": ["title", "kpi_value_1", "kpi_value_2", "kpi_value_3", "kpi_value_4", "caption_1", "subtitle_1", "body_1"]}, {"slide_idx": 81, "score": 90, "reasons": ["category_match", "title_fits(18>=6)", "kpi_short(1<3)"], "name": "人力资源", "category": "dashboard", "slot_count": 21, "features": {"title_max_chars": 18, "kpi_count": 1, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 13, "subtitle": 4, "title": 2, "body": 2}}, "slot_keys": ["title", "kpi_value_1", "label_1", "label_2", "label_3", "label_4", "subtitle_1", "subtitle_2", "subtitle_3", "subtitle_4", "label_5", "label_6"]}, {"slide_idx": 9, "score": 75, "reasons": ["category_match", "title_fits(19>=6)", "kpi_short(0<3)"], "name": "营收业绩", "category": "dashboard", "slot_count": 16, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body_small": 5, "subtitle": 4, "label": 4, "caption": 2, "title": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "body_small_3", "body_small_4", "caption_1", "caption_2", "subtitle_1", "label_1", "subtitle_2", "label_2", "subtitle_3"]}], "total_candidates": 15}, {"id": "C1", "name": "TextList-vs-MultiColumn", "scenario": "3项文字列表，item_count少时容易和multi_column混淆", "req": {"category": "text_list", "item_count": 3, "title_chars": 14, "must_have_subtypes": ["label"]}, "candidates": [{"slide_idx": 12, "score": 180, "reasons": ["category_match", "title_fits(17>=14)", "items_exact(3)"], "name": "品牌力提升", "category": "text_list", "slot_count": 10, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 3, "body": 2, "body_small": 2, "title": 1, "caption": 1, "subtitle": 1}}, "slot_keys": ["title", "body_1", "caption_1", "label_1", "label_2", "label_3", "subtitle_1", "body_small_1", "body_small_2", "body_2"]}, {"slide_idx": 77, "score": 180, "reasons": ["category_match", "title_fits(15>=14)", "items_exact(3)"], "name": "能力提升", "category": "text_list", "slot_count": 10, "features": {"title_max_chars": 15, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body": 3, "caption": 3, "label": 2, "title": 1, "body_small": 1}}, "slot_keys": ["title", "body_1", "body_small_1", "caption_1", "body_2", "body_3", "label_1", "caption_2", "caption_3", "label_2"]}, {"slide_idx": 57, "score": 151, "reasons": ["category_match", "title_fits(16>=14)", "items_over(6)"], "name": "云平台技术", "category": "text_list", "slot_count": 9, "features": {"title_max_chars": 16, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 6, "body_small": 2, "title": 1}}, "slot_keys": ["title", "label_1", "label_2", "body_small_1", "body_small_2", "label_3", "label_4", "label_5", "label_6"]}], "total_candidates": 20}, {"id": "C2", "name": "Dashboard-vs-ChartText", "scenario": "3KPI带label，可能误选到chart_text", "req": {"category": "dashboard", "kpi_count": 3, "title_chars": 14, "must_have_subtypes": ["label"]}, "candidates": [{"slide_idx": 7, "score": 115, "reasons": ["category_match", "title_fits(18>=14)", "kpi_over(4>3)", "missing_label"], "name": "用户增长", "category": "dashboard", "slot_count": 8, "features": {"title_max_chars": 18, "kpi_count": 4, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 5, "caption": 1, "subtitle": 1, "body": 1}}, "slot_keys": ["title", "kpi_value_1", "kpi_value_2", "kpi_value_3", "kpi_value_4", "caption_1", "subtitle_1", "body_1"]}, {"slide_idx": 81, "score": 100, "reasons": ["category_match", "title_fits(18>=14)", "kpi_short(1<3)"], "name": "人力资源", "category": "dashboard", "slot_count": 21, "features": {"title_max_chars": 18, "kpi_count": 1, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 13, "subtitle": 4, "title": 2, "body": 2}}, "slot_keys": ["title", "kpi_value_1", "label_1", "label_2", "label_3", "label_4", "subtitle_1", "subtitle_2", "subtitle_3", "subtitle_4", "label_5", "label_6"]}, {"slide_idx": 9, "score": 85, "reasons": ["category_match", "title_fits(19>=14)", "kpi_short(0<3)"], "name": "营收业绩", "category": "dashboard", "slot_count": 16, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body_small": 5, "subtitle": 4, "label": 4, "caption": 2, "title": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "body_small_3", "body_small_4", "caption_1", "caption_2", "subtitle_1", "label_1", "subtitle_2", "label_2", "subtitle_3"]}], "total_candidates": 15}, {"id": "C3", "name": "Framework-vs-TextList", "scenario": "6项架构要点，框架类和文字列表类边界模糊", "req": {"category": "framework", "item_count": 6, "title_chars": 16}, "candidates": [{"slide_idx": 8, "score": 170, "reasons": ["category_match", "title_fits(19>=16)", "items_exact(6)"], "name": "战略目标达成", "category": "framework", "slot_count": 20, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"subtitle": 6, "body_small": 4, "caption": 4, "label": 3, "body": 2, "title": 1}}, "slot_keys": ["title", "body_1", "body_small_1", "body_small_2", "caption_1", "body_2", "label_1", "subtitle_1", "subtitle_2", "caption_2", "caption_3", "label_2"]}, {"slide_idx": 14, "score": 170, "reasons": ["category_match", "title_fits(17>=16)", "items_exact(6)"], "name": "品牌新殿堂", "category": "framework", "slot_count": 14, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"caption": 6, "label": 4, "body_small": 2, "title": 1, "body": 1}}, "slot_keys": ["title", "body_1", "body_small_1", "label_1", "label_2", "caption_1", "caption_2", "caption_3", "caption_4", "label_3", "body_small_2", "caption_5"]}, {"slide_idx": 17, "score": 170, "reasons": ["category_match", "title_fits(17>=16)", "items_exact(6)"], "name": "营销漏斗", "category": "framework", "slot_count": 18, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"caption": 6, "label": 5, "subtitle": 4, "body_small": 2, "title": 1}}, "slot_keys": ["title", "caption_1", "caption_2", "caption_3", "label_1", "caption_4", "caption_5", "caption_6", "label_2", "subtitle_1", "subtitle_2", "body_small_1"]}], "total_candidates": 53}, {"id": "C4", "name": "Timeline-vs-Framework", "scenario": "3阶段+label，时间线和框架都可能匹配", "req": {"category": "timeline", "item_count": 3, "title_chars": 14, "must_have_subtypes": ["label"]}, "candidates": [{"slide_idx": 25, "score": 180, "reasons": ["category_match", "title_fits(14>=14)", "items_exact(3)"], "name": "项目实施路径", "category": "timeline", "slot_count": 17, "features": {"title_max_chars": 14, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 3, "subtypes": {"caption": 9, "label": 4, "body_small": 3, "title": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_2_1", "caption_1", "caption_2", "caption_3", "caption_4", "body_small_1", "body_small_2", "body_small_3"]}, {"slide_idx": 66, "score": 157, "reasons": ["category_match", "title_fits(20>=14)", "items_over(4)"], "name": "发布活动", "category": "timeline", "slot_count": 13, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 4, "subtypes": {"label": 8, "subtitle": 4, "title": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_1_4", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "subtitle_1", "subtitle_2", "subtitle_3"]}, {"slide_idx": 5, "score": 154, "reasons": ["category_match", "title_fits(18>=14)", "items_over(5)"], "name": "品牌建设", "category": "timeline", "slot_count": 27, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"subtitle": 11, "label": 10, "caption": 4, "title": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_2_1", "timeline_label_3_1", "timeline_label_4_1", "timeline_label_5_1", "timeline_label_6_1", "timeline_label_6_2", "timeline_label_6_3", "timeline_label_6_4", "timeline_label_6_5", "subtitle_1"]}], "total_candidates": 21}, {"id": "D1", "name": "业绩汇报-KPI页", "scenario": "海光DCU业绩汇报：4KPI+中等标题", "req": {"category": "dashboard", "kpi_count": 4, "title_chars": 14}, "candidates": [{"slide_idx": 7, "score": 170, "reasons": ["category_match", "title_fits(18>=14)", "kpi_exact(4)"], "name": "用户增长", "category": "dashboard", "slot_count": 8, "features": {"title_max_chars": 18, "kpi_count": 4, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 5, "caption": 1, "subtitle": 1, "body": 1}}, "slot_keys": ["title", "kpi_value_1", "kpi_value_2", "kpi_value_3", "kpi_value_4", "caption_1", "subtitle_1", "body_1"]}, {"slide_idx": 81, "score": 75, "reasons": ["category_match", "title_fits(18>=14)", "kpi_short(1<4)"], "name": "人力资源", "category": "dashboard", "slot_count": 21, "features": {"title_max_chars": 18, "kpi_count": 1, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 13, "subtitle": 4, "title": 2, "body": 2}}, "slot_keys": ["title", "kpi_value_1", "label_1", "label_2", "label_3", "label_4", "subtitle_1", "subtitle_2", "subtitle_3", "subtitle_4", "label_5", "label_6"]}, {"slide_idx": 9, "score": 60, "reasons": ["category_match", "title_fits(19>=14)", "kpi_short(0<4)"], "name": "营收业绩", "category": "dashboard", "slot_count": 16, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"body_small": 5, "subtitle": 4, "label": 4, "caption": 2, "title": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "body_small_3", "body_small_4", "caption_1", "caption_2", "subtitle_1", "label_1", "subtitle_2", "label_2", "subtitle_3"]}], "total_candidates": 15}, {"id": "D2", "name": "产品优势-多栏页", "scenario": "产品5大优势展示，对标Slide 15的5卡片", "req": {"category": "multi_column", "item_count": 5, "title_chars": 16}, "candidates": [{"slide_idx": 34, "score": 147, "reasons": ["category_match", "title_fits(21>=16)", "items_over(6)"], "name": "4步IP变现", "category": "multi_column", "slot_count": 15, "features": {"title_max_chars": 21, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 6, "caption": 4, "body_small": 3, "title": 1, "body": 1}}, "slot_keys": ["title", "card_1_caption_1", "card_1_caption_2", "card_1_caption_3", "card_1_caption_4", "card_1_title_1", "card_1_title_2", "card_1_title_3", "card_1_body", "card_1_title_2_1", "card_1_title_2_2", "card_2_body"]}, {"slide_idx": 53, "score": 144, "reasons": ["category_match", "title_fits(19>=16)", "items_over(7)"], "name": "6大核心策略", "category": "multi_column", "slot_count": 18, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"title": 7, "subtitle": 6, "body_small": 3, "caption": 2}}, "slot_keys": ["title", "card_1_body", "card_1_caption_1", "card_1_caption_2", "card_1_body_2_1", "card_1_body_2_2", "card_1_title_1", "card_1_title_2", "card_1_title_2_1", "card_1_title_2_2", "card_1_title_3_1", "card_1_title_3_2"]}, {"slide_idx": 65, "score": 129, "reasons": ["category_match", "title_fits(18>=16)", "items_over(12)"], "name": "部门价值贡献", "category": "multi_column", "slot_count": 23, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 12, "caption": 4, "subtitle": 4, "body_small": 2, "title": 1}}, "slot_keys": ["title", "card_1_title_1", "card_1_title_2", "card_1_caption", "card_1_body_1", "card_1_body_2", "card_1_title_3", "card_1_title_4", "card_1_title_5", "card_1_title_6", "card_1_title_7_1", "card_1_title_7_2"]}], "total_candidates": 19}, {"id": "D3", "name": "项目计划-时间线", "scenario": "4阶段实施路径，对标Slide 25", "req": {"category": "timeline", "item_count": 4, "title_chars": 14}, "candidates": [{"slide_idx": 66, "score": 170, "reasons": ["category_match", "title_fits(20>=14)", "items_exact(4)"], "name": "发布活动", "category": "timeline", "slot_count": 13, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 4, "subtypes": {"label": 8, "subtitle": 4, "title": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_1_4", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "subtitle_1", "subtitle_2", "subtitle_3"]}, {"slide_idx": 5, "score": 147, "reasons": ["category_match", "title_fits(18>=14)", "items_over(5)"], "name": "品牌建设", "category": "timeline", "slot_count": 27, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"subtitle": 11, "label": 10, "caption": 4, "title": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_2_1", "timeline_label_3_1", "timeline_label_4_1", "timeline_label_5_1", "timeline_label_6_1", "timeline_label_6_2", "timeline_label_6_3", "timeline_label_6_4", "timeline_label_6_5", "subtitle_1"]}, {"slide_idx": 24, "score": 147, "reasons": ["category_match", "title_fits(17>=14)", "items_over(5)"], "name": "产品研发全链路", "category": "timeline", "slot_count": 26, "features": {"title_max_chars": 17, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 5, "subtypes": {"label": 23, "title": 1, "body": 1, "body_small": 1}}, "slot_keys": ["title", "timeline_label_1_1", "timeline_label_1_2", "timeline_label_1_3", "timeline_label_1_4", "timeline_label_1_5", "timeline_label_2_1", "timeline_label_2_2", "timeline_label_2_3", "timeline_label_2_4", "timeline_label_3_1", "timeline_label_3_2"]}], "total_candidates": 21}, {"id": "D4", "name": "技术架构-Framework", "scenario": "海光DCU技术生态架构三层图", "req": {"category": "framework", "title_chars": 18, "must_have_subtypes": ["label", "body"]}, "candidates": [{"slide_idx": 8, "score": 140, "reasons": ["category_match", "title_fits(19>=18)"], "name": "战略目标达成", "category": "framework", "slot_count": 20, "features": {"title_max_chars": 19, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"subtitle": 6, "body_small": 4, "caption": 4, "label": 3, "body": 2, "title": 1}}, "slot_keys": ["title", "body_1", "body_small_1", "body_small_2", "caption_1", "body_2", "label_1", "subtitle_1", "subtitle_2", "caption_2", "caption_3", "label_2"]}, {"slide_idx": 30, "score": 140, "reasons": ["category_match", "title_fits(18>=18)"], "name": "AISAS漏斗", "category": "framework", "slot_count": 16, "features": {"title_max_chars": 18, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 11, "body": 4, "title": 1}}, "slot_keys": ["title", "label_1", "label_2", "body_1", "label_3", "label_4", "label_5", "label_6", "label_7", "label_8", "body_2", "body_3"]}, {"slide_idx": 76, "score": 140, "reasons": ["category_match", "title_fits(20>=18)"], "name": "行业平台", "category": "framework", "slot_count": 15, "features": {"title_max_chars": 20, "kpi_count": 0, "toc_item_count": 0, "timeline_label_count": 0, "subtypes": {"label": 10, "body_small": 3, "title": 1, "body": 1}}, "slot_keys": ["title", "body_small_1", "body_small_2", "label_1", "label_2", "body_1", "label_3", "label_4", "label_5", "label_6", "label_7", "label_8"]}], "total_candidates": 53}]};
+
+function loadResults() {
+  allResults = EMBEDDED_RESULTS;
+  document.getElementById('statTotal').textContent = allResults.test_cases.length;
+  document.getElementById('expStatus').textContent = '基线已加载 · 20个测试用例 · 177页模板';
+  renderAll();
+}
+
+function init() {
+  const saved = localStorage.getItem('autoresearch_experiments');
+  if (saved) {
+    experiments = JSON.parse(saved);
+    currentExpId = parseInt(localStorage.getItem('autoresearch_current_exp') || '0');
+    updateExpSelect();
+    document.getElementById('expSelect').value = experiments[experiments.length - 1].id;
+    const lastExp = experiments[experiments.length - 1];
+    judgments = lastExp.judgments || {};
+  }
+  loadResults();
+}
+
+document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>

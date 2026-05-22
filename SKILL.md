@@ -1,0 +1,319 @@
+---
+name: hg-ppt-generator
+description: >-
+  PPT排版与配色美化。统一管理所有PPT的配色、字体、排版和中文文案润色。
+  自动触发场景：创建PPT、修改PPT、美化PPT、生成演示文稿、做一份PPT、PPT汇报、slides、presentation。
+  包含 humanizer-zh 中文文案润色能力——所有PPT中文文字必须先经 humanizer-zh 处理后再填入。
+---
+
+# PPT Beautify — 排版配色美化 + 中文文案润色
+
+## 核心规则（必须遵守，无例外）
+
+### 0. Humanizer-ZH 强制前置
+
+**所有将填入PPT的中文文字，必须先经过 humanizer-zh 技能处理。**
+
+执行方式：对每段中文文案调用 `Skill` 工具，skill 参数为 `humanizer-zh`，将待润色的中文文案作为 args 传入。处理完成后再将结果填入PPT。
+
+此规则适用于：
+- 标题文字
+- 正文段落
+- 列表项
+- 图表标签
+- 表格内容
+- 注释和脚注
+
+**例外**: 纯数字、英文专有名词、公司名称、产品型号不经过 humanizer-zh。
+
+### 1. 标准配色方案
+
+```
+主色:     #B01F24  rgb(176,31,36)   — Bright White，标题、强调、边框、装饰、图表主系列
+近黑:     #262626  rgb(38,38,38)    — Deep Black，正文文字
+深灰:     #727272  rgb(114,114,114) — CoolGray1，次要文字、辅助信息
+中灰:     #B5B5B5  rgb(181,181,181) — CoolGray2，分隔线、弱化元素
+浅灰:     #D3D6D9  rgb(211,214,217) — CoolGray3，卡片/区块底色
+白色:     #FFFFFF  rgb(255,255,255) — 页面底色
+```
+
+### 2. 字体规则
+
+```
+中文: 微软雅黑 (Microsoft YaHei)
+英文/数字: Arial
+标题字号: 24-36pt
+正文: 14-18pt
+注释: 10-12pt
+行高: 默认 1.2x
+```
+
+**强制下限**：
+- 任何文字最小字号 ≥ 8pt（fill_template / extract_subset 自动 clamp）
+- 任何段落行间距 ≥ 1.1x（XML 级 `<a:lnSpc><a:spcPct val>=110000/></a:lnSpc>` 强制注入/抬升）
+
+### 2.1 灰色克制规则
+
+可视化设计中**少用灰色填充**。原则：
+- 大面积底色 → 白色 (#FFFFFF) 或透明 (noFill)
+- 分隔线/弱化文字 → 保留灰色
+- build_deck 默认 `whiten_greys=True`，自动把 D3D6D9 / EFEFEF 等浅灰色 SOLID 填充改为白色
+
+### 2.2 Logo 移除规则
+
+build_deck 默认 `strip_logo=True`，自动移除右上角的 DNAPPT/THINKERGEEK logo（位置签名：x_ratio 0.78–0.88, y_ratio < 0.10, w 1.8–2.6in, h 0.30–0.60in）。模板生成的所有 PPT 不应保留此 logo。
+
+### 3. 红底铁律
+
+文字所在区域如果视觉上以 `#B01F24` 深红色为背景，文字必须使用 `#FFFFFF`（白色）。包括两种情况：
+
+- **直接红底**: 文本框自身 `background: #B01F24`
+- **衬底红块**: 文本框填充透明，但其下方衬有 `#B01F24` 色块（矩形、形状等）
+
+判断标准：最终视觉呈现上，文字背后是深红色 → 文字白色。对比度不足会导致无法阅读。
+
+### 4. 配色比例
+
+红:灰:白 ≈ 1:3:6。主色用于10-15%的视觉面积，大面积用白色和浅灰，灰度文字占30%。
+
+## 子技能
+
+### ppt-recolor — 一键换色
+
+将任意配色 PPT（含深色底+白字、蓝色主调等）转换为本配色规则。
+
+**触发**: "把这个PPT改成标准配色"/"蓝色模板换成红色"/"深色底改白底"/"删除背景图改纯白"
+
+**位置**: `scripts/recolor/`
+- `recolor_ppt.py` — Pipeline (unpack→去bg→修clrMap→白底→文字深色→蓝→红族映射→白形状→浅粉→减阴影→pack)
+- `SKILL.md` — 完整文档+工程要点（**关键：保留 alpha 子节点**，否则半透明高光变实心粉块）
+
+**用法**:
+```bash
+python ~/.claude/skills/hg-ppt-generator/scripts/recolor/recolor_ppt.py input.pptx output.pptx
+```
+
+**工作流**: 生成预览→HTML 给用户确认→等"输出ppt"指令→才覆盖（遵循 `feedback_ppt_output_workflow.md`）。
+
+## 自动套用流程（推荐）
+
+skill自带177页模板的语义索引（101页DNAPPT + 76页曙光智算），可按需自动选模板+填充。
+
+### 数据资产
+
+```
+data/
+  manual_index.md            Obsidian手工分类（101页全标）
+  templates_schema.json      原始shape数据
+  templates_classified.json  分类后(content/decoration/picture)
+  templates_core_slots.json  核心槽（969个）
+  templates_tagged.json      12类别标签
+  slot_index.json            语义key索引（title/kpi_value_N等）
+templates/
+  template-101.pptx         101页母版
+scripts/
+  paths.py                   路径常量
+  extract_schema.py          schema抽取（一次性）
+  classify_slots.py          槽位分类（一次性）
+  merge_core_slots.py        核心槽合并（一次性）
+  tag_templates.py           A+B标签（一次性）
+  build_slot_index.py        语义索引（一次性）
+  pick_template.py           模板检索器
+  fill_template.py           填充器（按语义key）
+  extract_subset.py          子集导出器
+  auto_layout.py             端到端入口
+```
+
+### 语义标签分类
+
+`pick_template` 按 `request.category` 精确匹配 slide 的 `category` 字段，无内置类表 —— 下列任一类均可检索。
+
+**通用12类**（标准模板 template-101 + 商务模板共用）：
+cover, toc, dashboard, framework, timeline, text_list, multi_column, chart_heavy, chart_text, team, comparison, closing
+
+**商务模板专属4类**（仅 template-096，merged 索引 idx 191+）：
+- `plan` — 计划/规划页（年度计划、工作部署）
+- `flow` — 流程图（步骤、工作流程）
+- `growth` — 成长/业绩增长页
+- `improvement` — 不足与改进页（问题分析、对标）
+
+`content` — 兜底类：未匹配上述结构模式的通用内容页（商务模板 7 页）。
+
+⚠️ 商务4类与 `content` 在标准模板中无对应 slide；请求这些 category 只会命中商务池。
+
+### 语义槽key约定
+
+- `title` — 主标题（每页唯一）
+- `subtitle_N` — 副标题
+- `kpi_value_N` — KPI数字（dashboard类）
+- `toc_item_N` — 目录条目（toc类）
+- `timeline_label_N_M` — 时间线标签（N=组号, M=组内序号）
+- `body_N`, `caption_N`, `label_N` — 通用按subtype编号
+
+按语义key填充，无需查shape_idx。
+
+### 调用方式
+
+```python
+import sys, os
+sys.path.insert(0, os.path.expanduser("~/.claude/skills/hg-ppt-generator/scripts"))
+from auto_layout import auto_build
+
+outline = [
+    {
+        "request": {"category": "cover", "title_chars": 14},
+        "fields": {"title": "...", "subtitle_1": "..."},
+    },
+    {
+        "request": {"category": "dashboard", "kpi_count": 4, "title_chars": 16},
+        "fields": {"title": "...", "kpi_value_1": "76%", ...},
+    },
+    ...
+]
+auto_build(outline, "/path/to/output.pptx")
+```
+
+### Pipeline
+
+```
+outline → [humanizer-zh预处理(中文字段)]
+       → pick_template (规则选slide_idx)
+       → fill_slide (按语义key填+自动缩字号)
+       → extract_subset (按plan顺序裁剪)
+       → output.pptx
+```
+
+### Humanizer-ZH 集成
+
+auto_layout 不能直接调 humanizer-zh skill（skill不是Python库）。中文文案润色由调用方Claude完成：
+
+```python
+from humanize_helper import collect_humanize_targets, apply_humanized
+
+# 1. 收集需润色的中文字段
+targets = collect_humanize_targets(outline)
+# targets = [{"page":0, "slot":"title", "line":0, "text":"..."}, ...]
+
+# 2. Claude session 对每条调 Skill("humanizer-zh", text)
+#    把结果写回 t["humanized_text"]
+for t in targets:
+    # Claude: result = Skill(skill="humanizer-zh", args=t["text"])
+    t["humanized_text"] = result
+
+# 3. 应用润色结果到 outline
+outline = apply_humanized(outline, targets)
+
+# 4. 走自动套用
+auto_build(outline, output_path)
+```
+
+`needs_humanize()` 自动跳过：纯数字/百分比、英文、产品代号(BW150)、日期范围。
+
+**强制审计**：`auto_build` 在构建前调 `humanization_gaps(outline)`，列出未经 `apply_humanized` 标记的中文字段。
+
+- 默认：打印醒目 WARNING（逐条列出漏掉的 page/slot），构建继续。
+- `auto_build(outline, path, strict_humanize=True)`：有遗漏直接 `raise RuntimeError`。
+- `mark_humanized(outline)`：中文确属无需润色（或已离线处理）时显式声明，跳过审计。
+
+审计无法自动调 humanizer-zh（skill 非 Python 库），但把"静默漏掉"变成"响亮报错"。
+
+### 重建数据（罕用）
+
+模板或索引变更后的重建命令见 `INSTALL.md` 「重建数据」节（标准模板 5 步 + 商务模板 `integrate_business.py`）。
+
+## 工作流程（手工/混合）
+
+### 第一步：内容准备 + Humanizer
+
+1. 确定PPT结构和每页内容要点
+2. 写出每页的中文文案草稿
+3. **逐页调用 humanizer-zh** 润色所有中文文案
+4. 确认润色后的文案无误
+
+### 第二步：选择模板和布局
+
+参考 Obsidian 知识库 `ppt模板素材库/` 中的分类：
+- `07-PPT生成使用指南.md` — 常用幻灯片索引速查表
+- 根据内容类型选择对应模板类型（数据→数据看板、流程→时间线、战略→模型架构）
+- 组合时保持风格统一（同类内容用同类布局）
+
+### 第三步：应用配色
+
+- 新建PPT：用 html2pptx 流程，HTML中直接使用标准色值
+- 修改现有PPT：用 ooxml 流程，替换 theme1.xml 颜色方案
+- 从模板生成：使用已改好的 `template-101.pptx`
+
+### 第四步：排版检查清单
+
+- [ ] 所有中文文案已经 humanizer-zh 处理
+- [ ] 标题使用 `#B01F24` 主色
+- [ ] 正文使用 `#262626` 近黑色
+- [ ] 红底元素文字为白色
+- [ ] 字体为微软雅黑/Arial
+- [ ] 卡片底色使用 `#D3D6D9` 或白色
+- [ ] 分隔线使用 `#B5B5B5`
+- [ ] 图表主系列用 `#B01F24`，辅助系列用灰度
+- [ ] 没有使用原模板的 `#B51D25` 或其他非标准红色
+
+## 模板资源
+
+skill自带模板（相对路径）：
+
+**通用模板**：
+- 标准配色模板: `templates/template-101.pptx`（177页，已改色）
+- 手工分类索引: `data/manual_index.md`
+
+**商务述职模板**（2026/05新增）：
+- 商务述职模板: `templates/template-096.pptx`（96页，从560页`02商务红配色.pptx`精选）
+- 分类索引: `data/business_report_index.md`
+- 设计特点：左侧章节号+右侧内容双栏体系，丰富Freeform几何装饰+渐变
+- 适用场景：述职汇报、工作总结、年度报告、商务提案
+- 额外覆盖：甘特图、鱼骨图、漏斗图、麦肯锡7S/4P/4C商业模型
+
+## 从模板生成时的常用索引速查（通用模板 template-101.pptx）
+
+| 用途 | 首选Slide | 备选 |
+|------|----------|------|
+| 封面 | 0 | - |
+| 目录 | 1 | - |
+| 架构图 | 3, 6, 10, 14 | 19, 28, 38, 54 |
+| 漏斗模型 | 17, 30, 47 | 13 |
+| 数据看板 | 7, 9, 11, 22 | 27, 29, 33, 35 |
+| 时间线 | 24, 25, 41 | 42, 44, 66, 83 |
+| 多栏卡片 | 15, 34, 53 | 58, 59, 65 |
+| 流程步骤 | 50, 84 | 32, 40 |
+| 对比分析 | 43 | - |
+| 五力/战略 | 70, 75 | - |
+| 团队介绍 | 55, 69 | 51 |
+| 图表模板 | 89-94 | - |
+| 结束页 | 95 | 96-100 |
+
+## 商务述职模板常用索引速查（template-096.pptx）
+
+| 用途 | 首选Slide | 备选 |
+|------|----------|------|
+| 封面 | 1, 2, 3 | 31 |
+| 目录 | 0, 91 | 93, 94 |
+| 数据看板 | 4, 13, 14 | 61-75 |
+| 甘特图 | 47, 48, 50 | 51, 52 |
+| 流程图 | 53, 54, 55 | 56-60 |
+| 鱼骨图 | 76, 77, 78 | - |
+| 漏斗图 | 79 | - |
+| 组织架构 | 80 | 81, 82, 83, 84 |
+| 商业模型 | 86, 87, 88 | 89 |
+| 对比分析 | 45 | - |
+| 时间线 | 6, 19, 24 | 34, 85 |
+| 计划规划 | 25, 26, 28 | 5-12, 29, 30 |
+| 不足改进 | 16, 17 | 18, 43 |
+| 成长创新 | 15, 22, 23 | 39, 40, 41, 46 |
+| 结束页 | 90 | 91, 92 |
+
+## Humanizer 使用模式
+
+对于需要润色的中文文案，调用 Skill 工具：
+
+```
+Skill(skill="humanizer-zh", args="<待润色的中文文案>")
+```
+
+Humanizer-zh 会去除AI腔（排比过整、空洞表扬、模板感、形容词堆砌、结尾套话、过度客气），输出自然流畅的中文。收到润色结果后直接使用，不要再自行修改措辞。
