@@ -95,6 +95,18 @@ python ~/.claude/skills/hg-ppt-generator/scripts/recolor/recolor_ppt.py input.pp
 
 **工作流**: 生成预览→HTML 给用户确认→等"输出ppt"指令→才覆盖（遵循 `feedback_ppt_output_workflow.md`）。
 
+### html2pptx-page — 手搭单页（HTML预览→PPTX 1:1）
+
+自动套模板（auto_layout/fill_template）不适用的密集定制页（KPI看板、双栏对比、logo网格、案例页）用此模式：**先出 1280×720 HTML 预览给用户确认，再用 python-pptx 像素级镜像到海光灰底模板**。
+
+**位置**: `scripts/page_builder.py`（可直接 import，docstring 含完整 recipe）
+- 坐标铁律：`EMU = px * 9525`（96dpi；1280px=12192000 / 720px=6858000），HTML px 直接当 EMU 坐标，无需换算。
+- `blank_slide()` 清模板取 layout 11(`2_自定义版式`)；`P` 类(rect/tb/runs/para/pill/pic_cover/pic_contain)；`header()`/`red_strip()` 海光骨架；`vw(s,size)` size-aware 文字宽度估算（防药丸/badge 换行——本次踩坑点）。
+- 图表：HTML 用 Chart.js；PPTX 用 matplotlib PNG（`chart_donut`/`chart_bars`/`chart_lines`，facecolor 融卡底 `#FAF5F5`，CJK 字体 `Arial Unicode MS` + `axes.unicode_minus=False`）。
+- `extract_assets()` 从源 deck 抽 logo/图复用（`image.blob`，cover/contain 适配）。
+- QA：`soffice --headless --convert-to pdf` → `pdftoppm -png` → Read PNG 裁剪验证文字 fit。
+- 数据诚实（-7.1% 不写"持平"）；CJK 文案先过 humanizer-zh；默认只出**单页 pptx** 不并大 deck（除非用户要）。
+
 ## 自动套用流程（推荐）
 
 skill自带177页模板的语义索引（101页DNAPPT + 76页曙光智算），可按需自动选模板+填充。
