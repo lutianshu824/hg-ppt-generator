@@ -287,6 +287,16 @@ audience  = 这页的"钩子"是什么？(数字震撼 / 逻辑清晰 / 利益�
 | 并列 + items=4 + 有%数字 | **四列指标卡** | 2.97in宽，大红数字+ISV名+描述 |
 | 条目列表 + items>8 + 无层级 | **ISV名云** | 暖粉药丸自动换行 |
 | 表格 + items≤6 + 三列 | **三列对齐表** | 场景/路径/时效，斑马行 |
+| 循环/闭环 + items=4~8 + 中心概念 | **甜甜圈环** → `kit.donut()` | N×(360/N)°，中心同心三层 |
+| 辐射 + 1中心 + items=4~8环绕 | **中心辐射hub** → `kit.hub()` | 同心圆+双列卡+红点连接 |
+| 时序漏斗 + 转化率递减 + items=3~5 | **垂直漏斗** → `kit.funnel()` | 逐层收窄，右侧标转化率 |
+| 半圆扇区 + items=6~8 + 双层标签 | **半圆sunburst** → `kit.sunburst()` | 180°/N扇，外标题内图标 |
+| 层级堆叠 + items=3~4 + 体量感 | **堆叠圆柱** → `kit.cylinder_stack()` | rect+扁椭圆盖，层间贯穿箭头 |
+| 收窄筛选 + items=3 + 占比 | **倒金字塔** → `kit.pyramid_inverted()` | 上宽下窄3层 |
+| 时间轴 + items=5 + 递进上升 | **对角阶梯** → `kit.ladder()` | 节点−13.9°线，步距234/降58 |
+| 历程/里程碑 + 高潮叙事 | **分层山峰** → `kit.mountain()` | 满宽三角，里程碑沿坡锯齿 |
+
+> ↑ 几何类布局走 **`scripts/ppt_geometry.py`**（见下文「几何组件库」），输出矢量 prstGeom shape，**禁用 table/色块凑数**。
 
 **第三步：根据参数调变体。** 同一布局模式，按内容密度调间距和字号：
 - 文字短（<15字/条）→ 卡片紧凑 0.92in 高, 10pt
@@ -317,6 +327,58 @@ audience  = 这页的"钩子"是什么？(数字震撼 / 逻辑清晰 / 利益�
 - [ ] 分隔线使用 `#B5B5B5`
 - [ ] 图表主系列用 `#B01F24`，辅助系列用灰度
 - [ ] 没有使用原模板的 `#B51D25` 或其他非标准红色
+
+## 几何组件库 (`scripts/ppt_geometry.py`)
+
+参数化矢量几何生成器。源自 DNAPPT 101 页逐 shape 拆解 + 解析推导 + **渲染验证**
+（详 Obsidian `ppt模板素材库/09-13`）。可视卡库见 **claude.ai/design 项目 `ppt-geometry-kit`**（肉眼选型）。
+
+**何时用**：决策树命中循环/辐射/漏斗/扇区/堆叠/金字塔/阶梯/山峰 → 调本模块出**矢量 prstGeom**，
+**禁止**用 table/色块/文本框拼几何图。
+
+**调用**：
+```python
+import sys; sys.path.insert(0, "<skill>/scripts")
+from ppt_geometry import GeoKit
+kit = GeoKit()                      # 默认主色 #B01F24(海光); 传 primary="A32D2D" 用 DNAPPT 红
+kit.donut(slide, cx=640, cy=400, outer_r=170, n=6)      # 甜甜圈环 ✅验证
+kit.sunburst(slide, cx=640, cy=600, r=300, n=8)         # 半圆扇区 ✅验证
+kit.funnel(slide, cx=300, top_y=120, n=4)               # 垂直漏斗 ✅验证
+kit.cylinder_stack(slide, cx=640, top_y=120, n=3)       # 堆叠圆柱 ✅
+kit.hub(slide, cx=640, cy=360)                          # 中心辐射 ✅
+kit.pyramid_inverted(slide, cx=640, top_y=150, n=3)     # 倒金字塔 ✅
+kit.mountain(slide); kit.ladder(slide)                  # 山峰/对角阶梯 ✅
+```
+坐标 px（1280×720 基准，内部 ×9525 转 EMU）。颜色默认走标准色，可传 `colors=[...]` 覆盖。
+
+### 文本→几何 自动路由（先 code 后判断，守 Rule 5）
+建页前**先跑确定性预路由**，命中即用，未命中(None)才回退上文决策树由你判断：
+```python
+from ppt_geometry import classify_geometry
+r = classify_geometry(page_outline_text)   # 自动数 N大/N个
+# r = {key,fn,reason,metaphor,icons_hint,confidence} 或 None
+if r: kit_fn = getattr(kit, r["fn"])        # 命中 → 直接出对应几何
+# r["metaphor"] 是"为何此形贴合人脑"的依据，可写进汇报口径
+```
+路由严谨：只在语义信号清晰(score≥2且领先)才命中；"循环/闭环/六大"→donut、"漏斗/转化率"→funnel、
+"为核心/辐射"→hub、"历程/二十载/攀登"→mountain、"分阶段/逐年/路线图"→ladder。**形与义同构**(隐喻符合直觉)。
+
+### 图标嵌入（多用 iconfont 素材 — 强制）
+几何节点/扇区/层**必嵌图标**，禁止空心几何。素材库 `assets/icons/`（DNAPPT 抽取 **324 个矢量图标，已统一标准红**）。
+```python
+from ppt_geometry import icon_list
+icons = ["icon_005.png","icon_040.png", ...]   # 按 r["icons_hint"] 语义选
+kit.donut(slide, cx,cy,outer_r, n=6, icons=icons)      # 自动反白:红底白图标/灰底红图标
+kit.sunburst(...icons=icons); kit.ladder(...icons=icons)
+```
+- 图标随段色**自动反白/红**对比（`_is_light` 判底色），无需手调
+- 补充图标：iconfont.cn 下载 SVG/PNG → 放 `assets/icons/`；绿色等非标准色**先统一刷成 #B01F24**（单色 glyph 重着色，alpha 留边）
+
+**⚠ 内置关键修复**：python-pptx 写 blockArc 角度 adjustment 用错单位(×100000)，OOXML 角度是 ×60000。
+模块 `_set_blockarc` 已绕过 `.adjustments` 直写 gd 修复。**勿改回 `.adjustments` 设角度**，否则环/扇全乱。
+sunburst 用正角 `[180,360]`，勿用 ≤−180 负角（LibreOffice 绕成整圈）。
+
+**不可矢量化**：喇叭/号角(s33/s57)在原模板是**栅格图片**（绿蓝未 recolor 为证），本库不含，需自画或用图。
 
 ## 模板资源
 
@@ -408,7 +470,15 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 - **对象身份判断**：`sh is not TITLE` 在每次 `.shapes` 取包装对象时失效 → 标题全丢。用 `sh._element is title_el` 做元素级身份判断。
 - **删 slide 必清孤儿 part**：`sldIdLst.remove()` 不删 `slideN.xml`，re-save 产生 Duplicate name 损坏或 org.openxmlformats 错误。每次删页后裸 zip 清 orphan slide part + rels + `[Content_Types].xml` override。肌肉记忆流程：读 zip → 比对 sldId used rIds → 删 rel 行 + ct override → 写回 → 重开验证 dups=[]。
 
+**裸 XML 插页 / 改页流程（不用 python-pptx 整本重存，避孤儿坑）。** 改单页或插新页，全程裸 XML + `ooxml/scripts/pack.py`，python-pptx 整本 re-save 对含孤儿 part 的 deck 会损坏。
+- **插新页 5 步**：① 写 `ppt/slides/slideN.xml`（N=下一个空号，非顺序号，顺序由 sldIdLst 决定）；② 写 `ppt/slides/_rels/slideN.xml.rels`（指 slideLayout）；③ `[Content_Types].xml` 加 `<Override PartName="/ppt/slides/slideN.xml" ContentType="...presentationml.slide+xml"/>`；④ `presentation.xml.rels` 加 `<Relationship Id="rIdK" .../slide" Target="slides/slideN.xml"/>`（rIdK=max+1）；⑤ `presentation.xml` 的 `<p:sldIdLst>` 在目标位置插 `<p:sldId id="M" r:id="rIdK"/>`（id=现有 max+1，需 ≥256 且唯一）。插在某页之后=找那页的 sldId 行 append。
+- **位置由 sldIdLst 顺序定，不由文件名**：插第11页就把 sldId 放第10个之后，文件叫 slide25.xml 无所谓。
+- **px→EMU 直算**：16:9 画布 `cx=12192000 cy=6858000` = 1280×720px，**EMU = px × 9525**（两轴同值）。从 HTML demo(1280×720) 搭页时坐标 ×9525 直接落 `<a:off>/<a:ext>`。字号 `sz = round(css_px × 0.75 × 100)`（px→pt→centipoint）。
+- 每步后 `validate.py --original` → `pack.py`；插页/改页/删页同一套裸 XML 心法（删页见上条）。参见 [[feedback_pptx_pptx_orphan_part_corruption]] [[feedback_pptx_raw_xml_slide_insert]]。
+
 **ISV 名称零容错。** "清昴"≠"清程"、"KTransformer"≠"KTransformers"。生态圈里 ISV 名字就是身份，错一个字等于叫错客户名字。ISV 名从 1219 定稿原文逐字取，不靠 OCR 提取或记忆。
+
+**⚠️ 行距单位坑（裸 XML 手搭必踩）。** DrawingML `<a:spcPct val>` 单位是**千分之一个百分点**：100% = `100000`，130% = `130000`。写 `val="130"` = **0.13%** → 行距≈0 → 一个 txBody 里所有段/行**叠成一坨**。同理段距 `<a:spcPts val>` 单位是**百分之一点**（3pt = `300`），两者单位不同别混。**LibreOffice 会兜底**把超小行距渲成单倍行高 → soffice 转 PDF 预览看不出问题；**PowerPoint 严格按字面渲染** → 暴露重叠。**铁律：裸 XML 搭页后必须在真 PowerPoint 里开一遍验收，soffice 预览不算数**（它还会掩盖字体度量差/行距 bug）。参见 [[feedback_pptx_drawingml_spcpct_unit]]。
 
 ### C. 受众驱动文案
 
@@ -439,6 +509,10 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 
 **左红条是最好的章节锚。** `0.08in × 0.24in` 红色竖条 + 右侧标题文字——三行代码、零素材，专业感即出。本 deck 出现 20+ 次，零改动。
 
+**白字必并进彩底/深底 shape 内部，禁止独立透明文本框叠放。** 数字徽章 ①②③、白字标签——白字直接写进**有红/深底 solidFill 的矩形自己的 txBody** 里（一个 shape = 填充 + 文字，原子）。**别**用"红方块 + 上面盖一个 NOFILL 白字文本框"：PowerPoint 对叠放文本框的定位/层序处理与 LibreOffice 不同，白字会脱离彩底落到白卡 → **白底白字隐形**。本项目 slide2 ①②③ 踩过。参见 [[feedback_pptx_drawingml_spcpct_unit]]。
+
+**空间允许就放大字号，但分场景。** 留白多的页（卡片大片空、稀疏对比/表格页）正文提到 14-16pt；内容已满的页（ISV 名云 / 多列案例栅格，8-10pt）**不动**，提了必溢出。放大后**留余量别顶满**——PowerPoint 字体度量比 LibreOffice 宽，顶满会溢。本项目 P2/P7/P8 提字号，P11-17/19-21 满页不动。
+
 **箭头是图形，不用文字。** "→" 符号替代 "下一步""然后""基于此"。双向箭头表达 OEM⇄ISV 交互。视觉符号比文字快三倍。
 
 **核心原则**：好的美工不是加东西，是控制层级——颜色阶、字号差、留白比、圆角半径——四个参数决定页面专业感。素材少是优势，逼你把这四样用对。
@@ -455,8 +529,9 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 | 4 | **六步stepper** | 流程、路径 | 每步 1.92in宽, 圆编号+标题+描述, 步间"›"分隔 |
 | 5 | **L1→L2→L3 升级梯** | 分级、阶段、成熟度 | 每级 2.85in宽, 彩色header色阶+ oval编号+"→"分隔 |
 | 6 | **ISV名云** | 已适配伙伴列表 | 暖粉药丸 pill (radius=0.5, `#F7F2F2`), 8.6pt深灰, 自动换行 |
+| 7 | **总览页 + 明细矩阵页 拆分** | 密集"N级×M维"页（投影后排读不到的根因） | 拆两页：①总览页=每级仅 级名+规模+1句门槛+1句核心权益（色阶带，14-15px可读）；②明细矩阵页=N行×M列全展开（层级列彩色色阶+表头红+灰格），字号≥13px。信息零删减，台面可读。本项目 slide10(阶梯总览)+slide11(技术/市场/生态矩阵) |
 
-这些模式共用同一套 python-pptx 基元函数（`rr()` / `tx()` / `sc()`），可以直接导入复用。参见本次项目 `/tmp/cases.pptx` 源码。
+这些模式共用同一套 python-pptx 基元函数（`rr()` / `tx()` / `sc()`），可以直接导入复用。参见本次项目 `/tmp/cases.pptx` 源码。**模式 7 用裸 XML 插页实现见 B 节** [[feedback_pptx_raw_xml_slide_insert]]。
 
 ### F. 工作流检查清单（建页前/建页后）
 
@@ -469,6 +544,9 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 **建页后：**
 - [ ] `soffice --headless --convert-to pdf` → shapes bounds 交叉检查 → 0 overlap
 - [ ] 右边缘对齐 ≤12.35in（全页统一）
-- [ ] 字体≥8pt，行距≥1.1x
-- [ ] 红底文字 = #FFFFFF
-- [ ] 删页后裸zip清 orphan part → dups=[]
+- [ ] 字体≥8pt，行距≥1.1x（裸 XML 行距 `spcPct val` 记得 ×1000：130%=130000）
+- [ ] 红底文字 = #FFFFFF；白字都在彩底 shape 内部，无独立 NOFILL 白字叠放
+- [ ] 删页后裸zip清 orphan part → dups=[]；插页走 B 节 5 步装配 [[feedback_pptx_raw_xml_slide_insert]]
+- [ ] **目录页 ↔ 章节分隔页 1:1 对齐**（编号+标题）。分隔页 = 大号"0X"+PART+章节标题整页；改过章节/增删页必核对 [[feedback_ppt_toc_divider_sync]]
+- [ ] 留白页字号已尽量放大且未溢出；满内容页未强行放大
+- [ ] **真 PowerPoint 开一遍验收** —— soffice 预览会掩盖行距/字体度量/文本框叠放 bug，不算数
