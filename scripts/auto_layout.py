@@ -10,6 +10,7 @@ from pick_template import pick
 from paths import MERGED_SLOT_INDEX
 from extract_subset import build_deck
 from humanize_helper import humanization_gaps
+from ppt_geometry import route_geometry
 
 
 
@@ -60,9 +61,29 @@ def auto_build(outline, output_path, strict_humanize=False):
     slides = load_all_slides()
     plan = []
     log = []
+    geokit_defer = []
     for entry in outline:
         req = entry["request"]
         fields = entry.get("fields", {})
+
+        # 几何页：模板优先路由(route_geometry)。模板有匹配原型 → 走模板; 否则交 GeoKit/模型
+        if req.get("category") == "geometry":
+            rt = route_geometry(req.get("text", ""), req.get("items"))
+            if rt["mode"] == "template":
+                # 在候选 framework 模板中选(默认首个; 可在 req['prefer_sid'] 指定)
+                sid = req.get("prefer_sid") or rt["candidates"][0]
+                plan.append({"slide_idx": sid, "fields": fields})
+                log.append((f"geo→{rt['archetype']}", sid, f"tpl {rt['candidates']}"))
+                continue
+            elif rt["mode"] == "geokit":
+                geokit_defer.append((rt, fields, req))
+                print(f"NOTE: 几何页 '{rt['archetype']}' 无匹配模板 → 用 geometry_page.build_geometry_page() "
+                      f"单独生成 (icons_hint={rt['icons_hint']})")
+                continue
+            else:
+                print(f"WARN: 几何信号不清 ({req.get('text','')[:24]}) → 交 Claude 决策树判断")
+                continue
+
         top = pick(req, slides, top_n=1)
         if not top:
             print(f"WARN: no template for {req}")

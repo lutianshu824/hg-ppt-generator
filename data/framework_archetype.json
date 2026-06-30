@@ -1,0 +1,27 @@
+{
+  "_meta": "framework 模板页几何原型标签。渲染识别(2026-06-30)。slide_idx=merged索引(std=原值, biz=原值+191)。archetype∈GeoKit原型|other。用于 route_geometry 模板优先匹配。other=无GeoKit对应,永远走模板。",
+  "_archetypes": ["donut","sunburst","funnel","hub","cylinder_stack","pyramid_inverted","mountain","ladder","other"],
+  "tags": {
+    "3": "sunburst", "6": "cylinder_stack", "8": "ladder", "10": "donut",
+    "13": "funnel", "14": "other", "17": "funnel", "19": "other",
+    "21": "other", "28": "cylinder_stack", "30": "funnel", "31": "other",
+    "32": "other", "36": "funnel", "38": "cylinder_stack", "40": "ladder",
+    "45": "donut", "46": "hub", "47": "funnel", "48": "hub",
+    "50": "other", "54": "other", "56": "other", "60": "other",
+    "61": "donut", "62": "other", "63": "other", "64": "hub",
+    "70": "donut", "74": "other", "75": "other", "76": "other",
+    "80": "sunburst", "82": "other", "84": "ladder", "86": "hub",
+    "124": "other", "127": "other", "129": "other", "135": "ladder",
+    "136": "hub", "137": "other", "164": "other", "165": "other",
+    "166": "other", "167": "other", "168": "other", "169": "other",
+    "170": "other", "171": "other", "172": "other", "173": "other",
+    "174": "other", "182": "other", "183": "other", "184": "other",
+    "185": "other", "186": "other", "187": "other", "188": "other",
+    "189": "other", "190": "other",
+    "198": "other", "200": "donut", "202": "hub", "213": "other",
+    "214": "pyramid_inverted", "220": "other", "221": "ladder", "230": "ladder",
+    "267": "other", "268": "other", "269": "other", "270": "funnel",
+    "271": "other", "272": "other", "273": "other", "274": "other",
+    "275": "ladder", "277": "hub", "278": "hub", "279": "hub", "280": "ladder"
+  }
+}

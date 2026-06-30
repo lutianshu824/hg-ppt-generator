@@ -296,7 +296,8 @@ audience  = 这页的"钩子"是什么？(数字震撼 / 逻辑清晰 / 利益�
 | 时间轴 + items=5 + 递进上升 | **对角阶梯** → `kit.ladder()` | 节点−13.9°线，步距234/降58 |
 | 历程/里程碑 + 高潮叙事 | **分层山峰** → `kit.mountain()` | 满宽三角，里程碑沿坡锯齿 |
 
-> ↑ 几何类布局走 **`scripts/ppt_geometry.py`**（见下文「几何组件库」），输出矢量 prstGeom shape，**禁用 table/色块凑数**。
+> ↑ 上表是**原型识别**。识别后**先跑 `route_geometry()`**（见下文「文本→几何 自动路由」）：
+> 有匹配 framework 模板 → 用模板(精修,首选)；无 → `kit.<fn>()` 矢量兜底。**禁用 table/色块凑几何图**。
 
 **第三步：根据参数调变体。** 同一布局模式，按内容密度调间距和字号：
 - 文字短（<15字/条）→ 卡片紧凑 0.92in 高, 10pt
@@ -351,17 +352,21 @@ kit.mountain(slide); kit.ladder(slide)                  # 山峰/对角阶梯 �
 ```
 坐标 px（1280×720 基准，内部 ×9525 转 EMU）。颜色默认走标准色，可传 `colors=[...]` 覆盖。
 
-### 文本→几何 自动路由（先 code 后判断，守 Rule 5）
-建页前**先跑确定性预路由**，命中即用，未命中(None)才回退上文决策树由你判断：
+### 文本→几何 自动路由（**模板优先 / GeoKit 兜底 / 模糊交模型**）
+⚠ **铁律：framework 模板页本身就有几何排版（83 页，09-13 拆的就是它们）。优先用模板，GeoKit 只兜底。**
+建页前跑 `route_geometry`，三种返回：
 ```python
-from ppt_geometry import classify_geometry
-r = classify_geometry(page_outline_text)   # 自动数 N大/N个
-# r = {key,fn,reason,metaphor,icons_hint,confidence} 或 None
-if r: kit_fn = getattr(kit, r["fn"])        # 命中 → 直接出对应几何
-# r["metaphor"] 是"为何此形贴合人脑"的依据，可写进汇报口径
+from ppt_geometry import route_geometry
+rt = route_geometry(page_outline_text)      # 自动数 N大/N个
+# rt['mode']:
+#   'template' → 有匹配原型的 framework 模板(rt['candidates']=[slide_idx...]) → pick+fill 模板(精修,首选)
+#   'geokit'   → 模板无此原型/N不匹配 → kit.<rt['fn']>() 程序生成(兜底)
+#   'model'    → 信号不足 → 回退下方决策树由你判断
 ```
-路由严谨：只在语义信号清晰(score≥2且领先)才命中；"循环/闭环/六大"→donut、"漏斗/转化率"→funnel、
-"为核心/辐射"→hub、"历程/二十载/攀登"→mountain、"分阶段/逐年/路线图"→ladder。**形与义同构**(隐喻符合直觉)。
+- 路由严谨：只在语义清晰(score≥2且领先)才命中。隐喻**形义同构**：环=闭环循环/漏斗=层层筛减/辐射=一核多支/山峰=攀登历程。
+- 8 原型里 donut/funnel/hub/sunburst/cylinder/pyramid/ladder **模板都有**→几乎总走模板；mountain 等无模板→GeoKit。
+- `auto_build` 已内置：outline 写 `{"request":{"category":"geometry","text":"...","items":N},"fields":{...}}`，自动路由(模板入 build_deck / geokit 提示用 geometry_page)。
+- mode='geokit' 出整页：`from geometry_page import build_geometry_page; build_geometry_page({archetype,title,items,...})`（含 header+形+图标+标签，套海光灰底）。
 
 ### 图标嵌入（多用 iconfont 素材 — 强制）
 几何节点/扇区/层**必嵌图标**，禁止空心几何。素材库 `assets/icons/`（DNAPPT 抽取 **324 个矢量图标，已统一标准红**）。

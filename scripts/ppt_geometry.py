@@ -334,6 +334,35 @@ def classify_geometry(text, items=None):
     return None   # 信号不足 → 交模型判断
 
 
+# ---- framework 模板原型标签（模板优先路由用）----
+_FW_TAGS=None
+def _load_fw_tags():
+    global _FW_TAGS
+    if _FW_TAGS is None:
+        import json
+        p=os.path.join(os.path.dirname(__file__),"..","data","framework_archetype.json")
+        try: _FW_TAGS={int(k):v for k,v in json.load(open(p))["tags"].items()}
+        except Exception: _FW_TAGS={}
+    return _FW_TAGS
+
+def route_geometry(text, items=None):
+    """**模板优先 / GeoKit 兜底 / 模糊交模型**。返回:
+      {mode:'template', archetype, candidates:[slide_idx...], geokit_fn, ...}  ← 有匹配模板,优先 pick+fill
+      {mode:'geokit',   archetype, fn, icons_hint, ...}                       ← 无匹配模板,GeoKit 程序生成
+      {mode:'model'}                                                          ← 信号不足,交 Claude 决策树判断
+    """
+    r=classify_geometry(text, items)
+    if not r: return {"mode":"model"}
+    tags=_load_fw_tags()
+    cands=sorted(sid for sid,a in tags.items() if a==r["key"])
+    if cands:
+        return {"mode":"template","archetype":r["key"],"candidates":cands,
+                "geokit_fn":r["fn"],"reason":r["reason"],"metaphor":r["metaphor"],
+                "icons_hint":r["icons_hint"]}
+    return {"mode":"geokit","archetype":r["key"],"fn":r["fn"],
+            "reason":r["reason"],"metaphor":r["metaphor"],"icons_hint":r["icons_hint"]}
+
+
 # ---------- 自测 demo ----------
 if __name__ == "__main__":
     from pptx import Presentation
