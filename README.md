@@ -10,7 +10,7 @@ Given a content outline (or an existing PPTX), this skill:
 
 1. **Applies HYGON standard color palette** — `#B01F24` red family + warm-pink `#F7F2F2` cards + `#FFFFFF` base
 2. **Humanizes Chinese copy** — all text routed through humanizer-zh before placement (removes AI-speak: stiff parallelism, template tone, excessive pleasantries)
-3. **Matches content to layouts** — 177-page template pool (101 standard + 96 business report) with semantic slot indexing
+3. **Matches content to layouts** — 287-page template pool (standard template-101 = 191 pages: DNAPPT 101 + 曙光智算 90; business template-096 = 96 pages) with semantic slot indexing. The retrieval pool is 269 pages: 287 minus 18 mis-tagged slides listed in `data/pool_exclusions.json`
 4. **Converts outlines to graphical interfaces** — 10 reusable layout patterns (pyramid, 3-column cards, 5-column industry cards, 6-step stepper, L1→L2→L3 ladder, dual-band causal, bidirectional arrows, 4-column metric cards, ISV name clouds, 3-column aligned tables)
 5. **Validates layout correctness** — programmatic bounds overlap detection, right-edge alignment, font/line-height lower bounds
 6. **Labels data honestly** — 〔拟定〕for unverified figures, 〔草案〕for policy drafts, 〔网络信息〕for web-sourced claims, 〔待补〕for team-pending items
@@ -34,13 +34,15 @@ Given a content outline (or an existing PPTX), this skill:
 
 ```
 hg-ppt-generator/
-├── SKILL.md                  # Full skill documentation (425 lines)
+├── SKILL.md                  # Full skill documentation
 ├── README.md                 # This file
 ├── INSTALL.md                # Installation & data rebuild
 ├── QUICKSTART.md             # 5-minute quick start
 ├── requirements.txt          # Python dependencies
+├── LICENSE                   # MIT
 ├── assets/                   # HYGON logos
-├── templates/                # Template PPTX files (101+96 pages)
+│   └── icons/                # 324 vector icons, read at runtime by ppt_geometry.py
+├── templates/                # Template PPTX files (191+96 pages)
 ├── data/                     # Semantic indexes, slot maps, catalogs
 ├── scripts/
 │   ├── auto_layout.py        # End-to-end: outline → PPTX
@@ -54,14 +56,24 @@ hg-ppt-generator/
 │   │   ├── color_map.py
 │   │   └── normalize_colors.py
 │   └── ...                   # Schema extraction, merging, indexing
-└── autoresearch-pick/        # Skill self-improvement harness
+└── autoresearch-pick/        # Retrieval-quality eval harness (run_eval.py, 20 cases)
 ```
 
 ## Quick Start
 
+Unpack or clone this repo anywhere you like — every script resolves its own paths
+from its install location (`scripts/paths.py`), so no fixed directory is assumed.
+Point `SKILL` at that directory first:
+
+```bash
+SKILL=/path/to/hg-ppt-generator      # 换成你实际放 skill 的目录
+```
+
 ```python
 import sys, os
-sys.path.insert(0, os.path.expanduser("~/.claude/skills/hg-ppt-generator/scripts"))
+
+SKILL = os.environ.get("SKILL", "/path/to/hg-ppt-generator")   # 与上面的 SKILL 一致
+sys.path.insert(0, os.path.join(SKILL, "scripts"))
 from auto_layout import auto_build
 
 outline = [
@@ -127,7 +139,7 @@ Then match:
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
 
 ---
 

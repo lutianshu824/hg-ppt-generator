@@ -2,12 +2,12 @@
 """
 ppt_geometry.py — 参数化几何 shape 生成器（hg-ppt-generator 几何组件库）
 
-来源：DNAPPT 101 页逐 shape 拆解 + 解析推导 + 渲染验证（Obsidian ppt模板素材库/09-13）。
+来源：对模板池 101 页 DNAPPT 母版逐 shape 拆解 + 解析推导 + 渲染验证（原型参数与构造法
+见 SKILL.md references/02-GeoKit几何配方.md）。
 全部输出**矢量 prstGeom shape**，非 table/色块。颜色默认走技能标准色 #B01F24，可传参覆盖。
 
 ⚠ 关键内置修复：python-pptx 写 blockArc/弧/扇角度 adjustment 用错单位(×100000)，
    OOXML 角度单位是 ×60000。本模块绕过 .adjustments 直接写 gd（见 _set_blockarc）。
-   详见 memory feedback_pptx_blockarc_angle_unit。
 
 用法：
     from ppt_geometry import GeoKit
@@ -20,12 +20,15 @@ ppt_geometry.py — 参数化几何 shape 生成器（hg-ppt-generator 几何组
     kit.mountain(slide); kit.ladder(slide)
 坐标单位 px（1280×720 画布基准），内部 ×9525 转 EMU。
 """
-import math, os, re, tempfile
+import math, os, re, sys, atexit, tempfile
 from pptx.util import Emu, Pt
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.dml.color import RGBColor
 from pptx.oxml.ns import qn
 from PIL import Image as _PIL
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import ICON_DIR, FRAMEWORK_ARCHETYPE
 
 PX = 9525
 def E(px): return Emu(int(round(px * PX)))
@@ -35,8 +38,24 @@ def _is_light(h):
     return (0.299*r+0.587*g+0.114*b) > 150   # 亮底→图标用红，暗底→白
 
 # ---- iconfont 素材库（DNAPPT 模板抽取 324 图标，已统一标准红，详 assets/icons/）----
-ICON_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "icons")
 _ICON_CACHE = {}
+# Names requested but absent from assets/icons. Collected and reported once at
+# exit: a missing icon draws nothing and raises nothing, so without this the
+# only symptom is a diagram that is quietly emptier than intended.
+_MISSING_ICONS = set()
+
+
+def _flush_missing_icons():
+    if _MISSING_ICONS:
+        print(
+            f"WARNING: {len(_MISSING_ICONS)} icon(s) not found in {ICON_DIR} — "
+            f"those nodes were drawn without an icon: "
+            + ", ".join(sorted(_MISSING_ICONS)),
+            file=sys.stderr,
+        )
+
+
+atexit.register(_flush_missing_icons)
 def _tinted_icon(path, hexcol):
     """把单色图标重着成 hexcol（叠红底用白、叠白底用红）。缓存临时 PNG。"""
     key=(path, hexcol)
@@ -72,7 +91,9 @@ class GeoKit:
         badge=True 加白色圆底(白底+红图标 DNAPPT 风)。"""
         if not icon: return None
         path = icon if os.path.isabs(icon) else os.path.join(ICON_DIR, icon)
-        if not os.path.exists(path): return None
+        if not os.path.exists(path):
+            _MISSING_ICONS.add(os.path.basename(icon))
+            return None
         if badge:
             b=slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx-size*0.72),E(cy-size*0.72),E(size*1.44),E(size*1.44))
             self._solid(b, self.white)
@@ -337,12 +358,20 @@ def classify_geometry(text, items=None):
 # ---- framework 模板原型标签（模板优先路由用）----
 _FW_TAGS=None
 def _load_fw_tags():
+    """Archetype tags per framework slide. Unreadable file warns: route_geometry
+    would otherwise downgrade every request from 'template' to 'geokit' — same
+    request, different-looking page, no error."""
     global _FW_TAGS
     if _FW_TAGS is None:
         import json
-        p=os.path.join(os.path.dirname(__file__),"..","data","framework_archetype.json")
-        try: _FW_TAGS={int(k):v for k,v in json.load(open(p))["tags"].items()}
-        except Exception: _FW_TAGS={}
+        try:
+            with open(FRAMEWORK_ARCHETYPE) as f:
+                _FW_TAGS={int(k):v for k,v in json.load(f)["tags"].items()}
+        except Exception as e:
+            print(f"WARNING: cannot read {FRAMEWORK_ARCHETYPE} ({e}) — "
+                  f"route_geometry falls back to geokit/model for every request, "
+                  f"so template-first routing is off.", file=sys.stderr)
+            _FW_TAGS={}
     return _FW_TAGS
 
 def route_geometry(text, items=None):

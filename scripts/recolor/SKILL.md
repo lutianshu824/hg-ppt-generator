@@ -99,13 +99,19 @@ PPTX 中半透明白色高光常用：
 
 ### CLI
 
+先用 `$SKILL` 指代本仓库所在目录（脚本按自身位置解析路径，克隆到哪都行）：
+
 ```bash
-python ~/.claude/skills/hg-ppt-generator/scripts/recolor/recolor_ppt.py input.pptx output.pptx
+SKILL=/path/to/hg-ppt-generator      # 换成你实际放 skill 的目录
+```
+
+```bash
+python3 "$SKILL/scripts/recolor/recolor_ppt.py" input.pptx output.pptx
 ```
 
 带 config:
 ```bash
-python recolor_ppt.py input.pptx output.pptx --config recolor_config.json
+python3 "$SKILL/scripts/recolor/recolor_ppt.py" input.pptx output.pptx --config recolor_config.json
 ```
 
 ### Python API
@@ -128,7 +134,7 @@ recolor('input.pptx', 'output.pptx', config={
 ## 推荐工作流（结合人工确认）
 
 1. 调 `recolor()` 生成预览 pptx
-2. 用 `~/.claude/office-skills/public/pptx/scripts/thumbnail.py` 出缩略图
+2. 出缩略图做肉眼验收：`soffice --headless --convert-to pdf` → `pdftoppm -png`（或任意 PPTX→PNG 工具）
 3. 渲染 HTML 预览给用户确认（**禁止直接覆盖原文件，等"输出ppt"指令**）
 4. 用户确认后才输出最终 pptx
 
@@ -144,7 +150,16 @@ recolor('input.pptx', 'output.pptx', config={
 
 ## 测试样例
 
-`Desktop/1.25年企业行业市场进展及案例分享.pptx` (71MB, 13页, 海光企业行业汇报)
-- 原: 深蓝底 + 白字 + HAIC logo + 蓝色主调
-- 转换后: 白底 + 深灰字 + 主色#B01F24 + 浅粉底衬
-- 输出: `outputs/clear-bg-ppt/redmock.pptx`
+用仓库内自带的商务母版做自检，换机也能复现：
+
+```bash
+python3 "$SKILL/scripts/recolor/recolor_ppt.py" \
+    "$SKILL/templates/template-096.pptx" /tmp/redmock.pptx
+```
+
+`templates/template-096.pptx` (2MB, 96页, 商务述职母版)
+- 原: 海光红主色 + 白色形状底 + 少量彩色装饰
+- 转换后: 背景强制纯白 + 主色#B01F24 + 白色形状改浅灰底 #D3D6D9 + 字体统一微软雅黑
+- 输出: `/tmp/redmock.pptx`（约 2.1MB，耗时约 3.5 秒）
+
+脚本最后会打印 readability audit 的低对比度警告（本次实测 132 条）。警告不是失败，是留给你人工复核的线索。

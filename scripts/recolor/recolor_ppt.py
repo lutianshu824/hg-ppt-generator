@@ -11,9 +11,9 @@ Pipeline:
   4. 强制每页 bg = 纯白 #FFFFFF
   5. 移除指定位置 logo（如右上角 HAIC logo）
   6. 文字白色→#262626（保护 rPr/defRPr/endParaRPr）
-  7. 蓝色族→红色族映射（按色相/明度6类分别映射）
-  8. 形状白色填充/边框/渐变端点 → 浅粉 #F5DADA（保留 alpha 子节点）
-  9. 大型深色卡片（5D1D2E/7A2222）→ 浅粉（可选）
+  7. 彩色族→红族映射（按色相/明度分类，目标色见 color_map.COLOR_TARGETS）
+  8. 形状白色填充/边框/渐变端点 → CoolGray3 #D3D6D9 卡片底（保留 alpha 子节点）
+  9. 大型深色卡片 → 同上灰卡（可选）
  10. 大阴影 alpha 降低（可选）
  11. pack → 新 PPTX
 

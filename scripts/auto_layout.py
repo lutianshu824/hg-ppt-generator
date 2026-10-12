@@ -95,12 +95,12 @@ def auto_build(outline, output_path, strict_humanize=False):
         plan.append({"slide_idx": sid, "fields": fields})
         log.append((req["category"], sid, top[0][3]["name"]))
 
-    # Detect template mix
-    sources = set()
-    for entry in plan:
-        ms = slides[entry["slide_idx"]] if entry["slide_idx"] < len(slides) else None
-        src = ms.get("_source", "standard") if ms else "standard"
-        sources.add(src)
+    # Detect template mix. Keyed by slide_idx, never by list position: `slides`
+    # is the filtered pool (269 after exclusions), so `slides[sid]` reads a
+    # different page than merged index `sid` means — which is how this log line
+    # came to label a standard closing page as [business].
+    by_idx = {s["slide_idx"]: s for s in slides}
+    sources = {by_idx.get(e["slide_idx"], {}).get("_source", "standard") for e in plan}
 
     if len(sources) > 1:
         print(f"NOTE: cross-template plan ({sources}), using merged build")
@@ -109,9 +109,7 @@ def auto_build(outline, output_path, strict_humanize=False):
     print(f"\nbuilt: {output_path} ({n} slides)")
     print("\nplan:")
     for cat, sid, name in log:
-        src = ""
-        if sid < len(slides):
-            src = f" [{slides[sid].get('_source', '?')}]"
+        src = f" [{by_idx[sid].get('_source', '?')}]" if sid in by_idx else ""
         print(f"  [{cat:13}] slide {sid:3}{src:10} - {name}")
     return plan
 

@@ -1,1 +1,12 @@
 python-pptx>=0.6.21
+# Pillow and lxml arrive as python-pptx dependencies, but python-pptx has moved
+# its dependency set before — pin them so an upstream release cannot take the
+# icon tinting (PIL) or the OOXML merge (lxml) down with it.
+Pillow>=9.0
+lxml>=4.6
+
+# Optional — only page_builder.chart_donut/chart_bars/chart_lines (PNG previews
+# for the HTML review pass) need it. Final decks use native pptx charts
+# (SKILL.md rule 5), so this is deliberately not installed by default. If you
+# build preview charts, uncomment:
+# matplotlib>=3.5

@@ -9,14 +9,28 @@ from pptx import Presentation
 from pptx.util import Pt, Emu
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from paths import TEMPLATE_PPTX, SLOT_INDEX_JSON, MERGED_SLOT_INDEX, BUSINESS_PPTX
+from paths import (TEMPLATE_PPTX, SLOT_INDEX_JSON, MERGED_SLOT_INDEX,
+                   BUSINESS_PPTX, BUSINESS_SLOT_INDEX)
 
 # Import shared color map for icon cleanup
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'recolor'))
 from color_map import is_chromatic_non_red, map_icon_color
 
-# Min font size — never go below this on auto-shrink or runtime adjustment
+# Two separate things, deliberately not the same number:
+#   MIN_FONT_PT            machine guard. Below roughly 8pt text is unreadable
+#                          anyway, so this is the hard stop for auto-shrink.
+#   DEFAULT_FONT_FLOOR_PT  design floor. The house rule is 10pt for everything,
+#                          with a short allowlist of exceptions (dense name
+#                          lists, >=5-column grids). Anything auto-shrunk below
+#                          this is reported by build_deck so the exception has
+#                          to be acknowledged rather than quietly shipped.
+# Raising the machine guard to 10 would make dense template pages overflow
+# instead of shrinking, which is worse than the thing it fixes.
 MIN_FONT_PT = 8
+DEFAULT_FONT_FLOOR_PT = 10
+
+# Slots auto-shrunk below DEFAULT_FONT_FLOOR_PT: (slide_idx, slot_name, pt)
+_BELOW_FLOOR = []
 
 # Min line spacing — paragraph lnSpc spcPct val (1.1 = 110000)
 MIN_LINE_SPACING_PCT = 110000
@@ -95,17 +109,26 @@ def replace_text_preserve_format(shape, new_text):
 
 
 def auto_shrink(shape, original_max_chars, new_text):
+    """Shrink text that overflows its slot, down to MIN_FONT_PT.
+
+    Returns the smallest size it set, or None when nothing was shrunk — the
+    caller records anything below DEFAULT_FONT_FLOOR_PT so a sub-10pt page has
+    to be declared instead of slipping through.
+    """
     if not shape.has_text_frame or not original_max_chars:
-        return
+        return None
     new_len = len(new_text)
     if new_len <= original_max_chars * 1.1:
-        return
+        return None
     ratio = max(original_max_chars / new_len, 0.6)
+    smallest = None
     for p in shape.text_frame.paragraphs:
         for r in p.runs:
             if r.font.size:
                 new_size = max(MIN_FONT_PT, int(r.font.size.pt * ratio))
+                smallest = new_size if smallest is None else min(smallest, new_size)
                 r.font.size = Pt(new_size)
+    return smallest
 
 
 def _is_logo_picture(shape, slide_w, slide_h):
@@ -314,21 +337,37 @@ def clean_slide_colors(slide):
 
 
 def fill_slide(prs, slide_idx, fields, slot_index):
+    """Fill one slide's slots. Returns [(slot_name, status), ...].
+
+    Statuses match fill_template.fill_slide (ok / unknown_slot / out_of_range /
+    no_text_frame) so callers can report what never landed. The statuses used to
+    be dropped on the floor here, which meant a slot_index that had drifted from
+    the template produced a deck with silently unfilled fields and no signal at
+    all — build_deck aggregates these and warns once.
+    """
     slide = prs.slides[slide_idx]
     shapes = list(slide.shapes)
     slots = slot_index[slide_idx]["slots"]
+    results = []
     for slot_name, new_text in fields.items():
         slot = slots.get(slot_name)
         if not slot:
+            results.append((slot_name, "unknown_slot"))
             continue
         shape_idx = slot["shape_idx"]
         if shape_idx >= len(shapes):
+            results.append((slot_name, "out_of_range"))
             continue
         shape = shapes[shape_idx]
         if not shape.has_text_frame:
+            results.append((slot_name, "no_text_frame"))
             continue
         replace_text_preserve_format(shape, new_text)
-        auto_shrink(shape, slot["max_chars"], new_text)
+        smallest = auto_shrink(shape, slot["max_chars"], new_text)
+        if smallest is not None and smallest < DEFAULT_FONT_FLOOR_PT:
+            _BELOW_FLOOR.append((slide_idx, slot_name, smallest))
+        results.append((slot_name, "ok"))
+    return results
 
 
 def extract_subset(prs, keep_indices):
@@ -354,12 +393,16 @@ def extract_subset(prs, keep_indices):
         sldIdLst.append(slide_elems[idx])
 
 
-def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
+def build_deck(plan, output_path, strip_logo=True, whiten_greys=False):
     """Build pptx from plan = list of {slide_idx, fields}.
 
     plan order = output order.
     strip_logo: remove top-right DNAPPT logo from kept slides.
-    whiten_greys: replace light-grey solid fills with white.
+    whiten_greys: replace light-grey solid fills with white. Off by default —
+        grey card fills (D3D6D9) are a legitimate part of the palette,
+        especially when recolouring a deck that already uses them, and
+        rewriting them to white was silently restyling other people's pages.
+        Turn it on when you are deliberately flattening a deck to white.
 
     Supports multi-template: slides with _source='business' come from
     template-096.pptx, mapped back to their original 0-based indices.
@@ -370,7 +413,7 @@ def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
         merged_idx = {s["slide_idx"]: s for s in json.load(f)}
     # Also load per-template slot indices for fill_slide (indexed 0-based)
     std_slot_idx = load_slot_index()
-    with open(os.path.join(os.path.dirname(SLOT_INDEX_JSON), "business_slot_index.json")) as f:
+    with open(BUSINESS_SLOT_INDEX) as f:
         biz_slot_idx = {s["slide_idx"]: s for s in json.load(f)}
 
     # Phase 1: split plan by template source
@@ -387,6 +430,8 @@ def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
         else:
             std_plan.append((sid, entry.get("fields", {}), entry))
 
+    unfilled = []  # (template, slide_idx, slot_name, status)
+
     # Phase 2: process standard slides if any
     if std_plan:
         prs_std = Presentation(TEMPLATE_PPTX)
@@ -396,7 +441,9 @@ def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
 
         for sid, fields, entry in std_plan:
             if fields:
-                fill_slide(prs_std, sid, fields, std_slot_idx)
+                for slot_name, status in fill_slide(prs_std, sid, fields, std_slot_idx):
+                    if status != "ok":
+                        unfilled.append(("standard", sid, slot_name, status))
             std_order.append(sid)
 
         for slide in prs_std.slides:
@@ -420,7 +467,9 @@ def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
 
         for sid, fields, entry in biz_plan:
             if fields:
-                fill_slide(prs_biz, sid, fields, biz_slot_idx)
+                for slot_name, status in fill_slide(prs_biz, sid, fields, biz_slot_idx):
+                    if status != "ok":
+                        unfilled.append(("business", sid, slot_name, status))
             biz_order.append(sid)
 
         for slide in prs_biz.slides:
@@ -434,6 +483,30 @@ def build_deck(plan, output_path, strip_logo=True, whiten_greys=True):
         extract_subset(prs_biz, biz_order)
     else:
         prs_biz = None
+
+    # One summary block rather than a line per miss: a drifted slot_index misses
+    # whole pages at a time, and a warning per field would bury the signal it is
+    # trying to raise.
+    if unfilled:
+        print(
+            f"WARNING: {len(unfilled)} field(s) never written — slot_index has "
+            f"drifted from the template. Missing from {output_path}:",
+            file=sys.stderr,
+        )
+        for tmpl, sid, slot_name, status in unfilled:
+            print(f"  {tmpl} slide {sid}  slot '{slot_name}'  ({status})", file=sys.stderr)
+
+    # Sub-10pt is allowed (dense name lists, >=5-column grids) but has to be
+    # declared, not discovered later in a projector. One block per build.
+    if _BELOW_FLOOR:
+        print(
+            f"NOTE: {len(_BELOW_FLOOR)} slot(s) auto-shrunk below the "
+            f"{DEFAULT_FONT_FLOOR_PT}pt house floor. 8-9pt is only acceptable for "
+            f"dense name lists and >=5-column grids — list these in the review:",
+            file=sys.stderr,
+        )
+        for sid, slot_name, pt in _BELOW_FLOOR:
+            print(f"  slide {sid}  slot '{slot_name}'  → {pt}pt", file=sys.stderr)
 
     # Phase 4: merge results in plan order
     if prs_std is not None and prs_biz is not None:

@@ -12,6 +12,7 @@ Request format:
 """
 import json
 import re
+import sys
 from collections import Counter
 
 from paths import MERGED_SLOT_INDEX, POOL_EXCLUSIONS
@@ -30,11 +31,24 @@ SEMANTIC_MIN_FULL = 2
 
 
 def load_exclusions():
-    """slide_idx set for pages whose category label is wrong (see the json)."""
+    """slide_idx set for pages whose category label is wrong (see the json).
+
+    A missing file warns loudly instead of returning an empty set. The
+    exclusions are the only thing keeping 18 mis-labelled pages out of the pool,
+    so degrading quietly here brings back the exact bug they were collected to
+    fix — and does it invisibly, because every other signal still looks normal.
+    """
     try:
         with open(POOL_EXCLUSIONS) as f:
             return {e["slide_idx"] for e in json.load(f)["exclusions"]}
     except FileNotFoundError:
+        print(
+            f"WARNING: {POOL_EXCLUSIONS} missing — the retrieval pool now keeps "
+            f"18 mis-categorised pages (green icon grids, blank covers, a section "
+            f"divider, an icon library), so picks in `closing`/`framework`/`cover` "
+            f"can land on an unusable page. Restore the file or rebuild it.",
+            file=sys.stderr,
+        )
         return set()
 
 

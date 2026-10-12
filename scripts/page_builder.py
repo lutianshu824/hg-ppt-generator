@@ -141,10 +141,97 @@ def extract_assets(src_pptx, slide_idx, out_dir, min_w_mm=0, kind='pic'):
     return out
 
 # ---- matplotlib chart helpers (PNG, blended with box bg) ----
+# CJK font candidates in preference order. matplotlib does NOT error when the
+# family is absent — it quietly falls back to a font with no CJK glyphs and the
+# labels render as tofu boxes. So: resolve an installed candidate, verify the
+# glyphs actually differ, and fail loudly rather than ship boxes.
+# Override with HGPPT_MPL_FONT=<family> if your CJK font is not listed.
+CJK_FONT_CANDIDATES = ('Microsoft YaHei', 'Arial Unicode MS', 'Noto Sans CJK SC',
+                       'Source Han Sans SC', 'PingFang SC', 'SimHei', 'WenQuanYi Zen Hei')
+_CJK_GLYPHS_OK = False   # set once the glyph self-check has passed
+
+# Font files to register when a family is missing from matplotlib's index.
+# matplotlib does not reliably pick up per-user fonts, and the house font is
+# 微软雅黑 — without this, the first *indexed* candidate wins and chart text
+# silently diverges from the deck's font.
+CJK_FONT_FILES = (
+    os.path.expanduser('~/Library/Fonts/msyh.ttf'),
+    os.path.expanduser('~/Library/Fonts/msyhbd.ttf'),
+    '/Library/Fonts/msyh.ttf',
+    '/usr/share/fonts/truetype/msttcorefonts/msyh.ttf',
+    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+)
+
+
+def _register_cjk_font_files():
+    from matplotlib import font_manager
+    for path in CJK_FONT_FILES:
+        if os.path.exists(path):
+            try:
+                font_manager.fontManager.addfont(path)
+            except Exception:
+                pass
+
+
+def _resolve_cjk_font():
+    from matplotlib import font_manager
+    override = os.environ.get('HGPPT_MPL_FONT')
+    if override:
+        return override
+    _register_cjk_font_files()
+    installed = {f.name for f in font_manager.fontManager.ttflist}
+    for name in CJK_FONT_CANDIDATES:
+        if name in installed:
+            return name
+    return None
+
+
+def _assert_cjk_glyphs(family):
+    """Two different 汉字 must measure differently; identical boxes = tofu.
+
+    Takes the family string, not plt.rcParams['font.family'] — matplotlib
+    normalises that setting to a list, which findfont() cannot hash.
+    """
+    global _CJK_GLYPHS_OK
+    if _CJK_GLYPHS_OK:
+        return
+    from PIL import ImageFont
+    from matplotlib import font_manager
+    path = font_manager.findfont(font_manager.FontProperties(family=family),
+                                 fallback_to_default=True)
+    try:
+        font = ImageFont.truetype(path, 24)
+    except Exception:
+        return
+    if font.getbbox('永') == font.getbbox('国'):
+        raise RuntimeError(
+            f"CJK glyph self-check failed: {path} renders different 汉字 as the "
+            f"same shape (tofu). Charts would look fine in code and be unreadable "
+            f"in the deck. Install a CJK font or set HGPPT_MPL_FONT=<family>."
+        )
+    _CJK_GLYPHS_OK = True
+
+
 def _mpl():
-    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
-    plt.rcParams['font.family']='Arial Unicode MS'  # CJK on macOS
-    plt.rcParams['axes.unicode_minus']=False
+    try:
+        import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    except ImportError:
+        raise RuntimeError(
+            "The chart_* helpers (matplotlib PNG previews) need matplotlib, which "
+            "is an optional dependency: pip install matplotlib\n"
+            "Final decks must use native pptx charts anyway (SKILL.md rule 5) — "
+            "matplotlib is only for the HTML/render preview path."
+        )
+    family = _resolve_cjk_font()
+    if family is None:
+        raise RuntimeError(
+            "No CJK font found. Tried: " + ", ".join(CJK_FONT_CANDIDATES) +
+            ". Chart labels would render as boxes — install one of these, or set "
+            "HGPPT_MPL_FONT=<family> to point at the font you do have."
+        )
+    plt.rcParams['font.family'] = family
+    plt.rcParams['axes.unicode_minus'] = False
+    _assert_cjk_glyphs(family)
     return plt
 
 def chart_donut(out, value, rest=None, center=None, size_in=1.04, dpi=220,

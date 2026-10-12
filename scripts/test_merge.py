@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tests for build_deck — single-template and cross-template (_merge_presentations).
 
-Dependency-free (no pytest). Run with the office-skills venv:
+Dependency-free (no pytest). Run from the repo root:
 
-    ~/.claude/office-skills/venv/bin/python3 test_merge.py
+    python3 scripts/test_merge.py
 
 Exit code 0 = all pass, 1 = at least one failure.
 
