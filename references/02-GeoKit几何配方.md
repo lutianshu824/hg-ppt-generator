@@ -77,6 +77,6 @@ kit.sunburst(...icons=icons); kit.ladder(...icons=icons)
 
 ## 判断形状真伪
 
-**custGeom 的 path verb 直方图不可判定形状。** 曾经把"半圆 8 段 sunburst"误判成蜂窝六边形，就是只看 verb 数造成的。verb 只能用于**量化**，判形必须**渲染成图亲眼看**。
+**custGeom 的 path verb 直方图不可判定形状**——verb 数看着像蜂窝，渲染出来其实是半圆 8 段 sunburst。verb 只能用于**量化**，判形必须**渲染成图亲眼看**。
 
 另一个线索：**非品牌色（绿/蓝）残留 = 位图嫌疑**，因为 recolor 只改矢量。
