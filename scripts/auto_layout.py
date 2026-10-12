@@ -3,11 +3,10 @@
 
 Outline format: list of dicts, each with `request` (for picker) and `fields` (for filler).
 """
-import os, sys
+import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pick_template import pick
-from paths import MERGED_SLOT_INDEX
+from pick_template import pick, load_slides
 from extract_subset import build_deck
 from humanize_helper import humanization_gaps
 from ppt_geometry import route_geometry
@@ -15,10 +14,14 @@ from ppt_geometry import route_geometry
 
 
 def load_all_slides():
-    """Load merged slot index from both templates."""
-    import json
-    with open(MERGED_SLOT_INDEX) as f:
-        return json.load(f)
+    """The candidate pool, from pick_template so both see the same slides.
+
+    This used to read MERGED_SLOT_INDEX directly. That second loader silently
+    skipped the mis-categorised-page exclusions, so auto_build kept picking the
+    green icon-grid pages for `closing` while the picker's own tests showed them
+    filtered out. One pool, one loader.
+    """
+    return load_slides()
 
 def _audit_humanization(outline, strict_humanize):
     """Surface Chinese fields that never went through humanizer-zh.
@@ -181,7 +184,7 @@ def main():
         },
     ]
 
-    auto_build(outline, "/tmp/bw150_e2e.pptx")
+    auto_build(outline, os.path.join(tempfile.gettempdir(), "bw150_e2e.pptx"))
 
 
 if __name__ == "__main__":

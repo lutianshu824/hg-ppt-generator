@@ -383,5 +383,5 @@ if __name__ == "__main__":
     s=prs.slides.add_slide(blank); kit.donut(s, 360,360,180,n=6, icons=pick)
     s2=prs.slides.add_slide(blank); kit.sunburst(s2, 640,500,320,n=8, icons=pick)
     s3=prs.slides.add_slide(blank); kit.ladder(s3, x0=160,y0=560,n=5, icons=pick)
-    out="/private/tmp/claude-501/-Users-lutianshu/3dc4b1f2-28b5-480f-92b2-840d3d307b14/scratchpad/geokit_icons.pptx"
+    out=os.path.join(tempfile.gettempdir(), "geokit_icons.pptx")
     prs.save(out); print("saved", out)

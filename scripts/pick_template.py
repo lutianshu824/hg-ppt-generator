@@ -11,14 +11,86 @@ Request format:
     }
 """
 import json
+import re
 from collections import Counter
 
-from paths import SLOT_INDEX_JSON
+from paths import MERGED_SLOT_INDEX, POOL_EXCLUSIONS
+
+# Max points a perfect text match can add. Deliberately below the 50 awarded
+# for an exact structural match (kpi_exact / items_exact): a request for 6 items
+# should get a 6-item layout even when some 4-item page talks about the same
+# topic. Semantics is here to break structural ties, not to overrule structure.
+SEMANTIC_WEIGHT = 45
+TITLE_PENALTY_CAP = 30
+# Floor on the normalising denominator. Without it, a candidate matching a
+# single bigram takes the full semantic weight whenever nothing matched more —
+# best of a bad lot reads as a perfect match. One bigram is weak evidence and
+# is capped at half weight.
+SEMANTIC_MIN_FULL = 2
 
 
-def load_slides():
-    with open(SLOT_INDEX_JSON) as f:
-        return json.load(f)
+def load_exclusions():
+    """slide_idx set for pages whose category label is wrong (see the json)."""
+    try:
+        with open(POOL_EXCLUSIONS) as f:
+            return {e["slide_idx"] for e in json.load(f)["exclusions"]}
+    except FileNotFoundError:
+        return set()
+
+
+def load_slides(include_excluded=False):
+    """Load the full 287-slide pool (191 standard + 96 business at offset 191).
+
+    Must stay the merged pool, not SLOT_INDEX_JSON. auto_layout builds plans
+    against merged indices, so a 191-slide pool here would silently return zero
+    candidates for the business-only categories (plan/flow/growth/improvement)
+    instead of failing loudly.
+
+    Mis-categorised pages (icon libraries, blanks, section dividers) are dropped
+    unless include_excluded=True. They carry a valid category label but the wrong
+    layout entirely, so leaving them in means a correct-looking pick that is
+    unusable — worse than returning fewer candidates.
+    """
+    with open(MERGED_SLOT_INDEX) as f:
+        slides = json.load(f)
+    if include_excluded:
+        return slides
+    drop = load_exclusions()
+    return [s for s in slides if s["slide_idx"] not in drop]
+
+
+def _bigrams(text):
+    """Character bigrams. CJK has no word boundaries and no tokenizer is
+    vendored here, so bigrams are the dependency-free way to compare短语."""
+    t = re.sub(r"\s+", "", str(text or ""))
+    if len(t) < 2:
+        return {t} if t else set()
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def slide_text(slide):
+    """All human-readable text attached to a slide: its name plus every slot's
+    original preview. Already present in the index; nothing new to build."""
+    parts = [slide.get("name") or ""]
+    for info in slide.get("slots", {}).values():
+        parts.append(info.get("preview") or "")
+    return " ".join(parts)
+
+
+def semantic_overlap(req_text, slide):
+    """How many of the query's bigrams appear in the slide's text (a count).
+
+    Deliberately NOT divided by the query length. The templates are generic,
+    so a real request like "海光DCU技术生态架构三层图" has most of its bigrams
+    (海光/DCU/三层…) matching nothing in any slide; dividing by query length
+    drags every candidate to ~0.08 and makes a long, specific request rank
+    worse than a vague one. What matters is which slide matched *most*, so
+    pick() normalises this count across the candidate set instead.
+    """
+    q = _bigrams(req_text)
+    if not q:
+        return 0
+    return len(q & _bigrams(slide_text(slide)))
 
 
 def slide_features(slide):
@@ -74,9 +146,20 @@ def score(slide, req, feats):
             s += 20
             reasons.append(f"title_fits({have}>={need})")
         else:
-            # penalty proportional to overflow
-            s -= (need - have) * 2
-            reasons.append(f"title_short({have}<{need})")
+            # Penalty proportional to the shortfall but capped. Uncapped, a
+            # 40-char request costs a title-less page -80 and no other signal
+            # can recover it — that is what buried the architecture-diagram
+            # pages (164-174), which carry their heading inside the graphic.
+            # Capped alone would over-correct the other way, so a page with no
+            # title slot at all takes an extra fixed hit: it genuinely cannot
+            # hold a long title, it is just not 80 points worse than one that
+            # holds a slightly short one.
+            s -= min((need - have) * 2, TITLE_PENALTY_CAP)
+            if have == 0:
+                s -= 10
+                reasons.append("no_title_slot")
+            else:
+                reasons.append(f"title_short({have}<{need})")
 
     # kpi count
     if "kpi_count" in req:
@@ -125,19 +208,40 @@ def score(slide, req, feats):
 
 
 def pick(req, slides=None, top_n=3):
-    """Return top_n candidates as list of (slide_idx, score, reasons, slide)."""
+    """Return top_n candidates as list of (slide_idx, score, reasons, slide).
+
+    Two passes: score() handles structure, then req["text"] (the intended page
+    title / topic) is matched against each candidate's own text. The semantic
+    term is applied here rather than inside score() because it is normalised
+    across the candidate set — the best-matching slide in this category gets
+    the full weight, the rest get a proportion. Structure alone left 83
+    framework pages in 9 score buckets, 22 tied at the top, so the winner was
+    whichever happened to sit first in index order.
+    """
     if slides is None:
         slides = load_slides()
     cat = req["category"]
+    req_text = req.get("text") or ""
     candidates = []
     for slide in slides:
         if slide["category"] != cat:
             continue
         feats = slide_features(slide)
         sc, reasons = score(slide, req, feats)
-        candidates.append((slide["slide_idx"], sc, reasons, slide, feats))
+        overlap = semantic_overlap(req_text, slide) if req_text else 0
+        candidates.append([slide["slide_idx"], sc, reasons, slide, feats, overlap])
+
+    best = max((c[5] for c in candidates), default=0)
+    if best > 0:
+        denom = max(best, SEMANTIC_MIN_FULL)
+        for c in candidates:
+            if c[5]:
+                bonus = round(SEMANTIC_WEIGHT * c[5] / denom)
+                c[1] += bonus
+                c[2] = c[2] + [f"semantic(+{bonus},{c[5]}/{denom})"]
+
     candidates.sort(key=lambda x: -x[1])
-    return candidates[:top_n]
+    return [tuple(c[:5]) for c in candidates[:top_n]]
 
 
 def explain(top):

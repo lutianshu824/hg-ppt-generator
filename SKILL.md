@@ -78,6 +78,20 @@ build_deck 默认 `strip_logo=True`，自动移除右上角的 DNAPPT/THINKERGEE
 大面积纯白 `#FFFFFF` 留白。卡片/区块底色使用暖粉 `#F7F2F2`（不是灰色 `#D3D6D9`——灰色卡片显闷，暖粉让页面透气）。
 灰度文字占 30% 用于次要信息。
 
+### 5. Final PPT 输出必须可编辑（无例外）
+
+**决定输出 final 版 pptx 时，所有元素必须为原生可编辑对象，禁止把整页或任何组件栅格化成图片。**
+
+- 几何图形 / 框 / 连接线 / 箭头 / 卡片 / 徽章 → 原生 shape（rounded rect、connector、freeform、GeoKit `prstGeom`），**不是 PNG**。
+- 图表 → **原生 pptx 图表**（python-pptx `add_chart` + `CategoryChartData` + `XL_CHART_TYPE`，或 PptxGenJS 原生 chart），双击可编辑数据；**禁止把 matplotlib / Chart.js 截图当图片贴**。
+- 仪表盘 / 环形进度 → 原生 doughnut chart 或 blockArc shape（见 `_set_blockarc`）。
+- 文字 → 文本框 runs，不是图片。
+- 表格 → 原生 pptx table。
+- **仅**真实照片、外部 logo、确实无法矢量化的位图可作为图片嵌入。
+- 全页满版 PNG（每页一张图）= 非可编辑 = **不接受为 final**。预览阶段（HTML / 渲染 PNG）可栅格化，final 必须逐元素原生。
+
+判定：交付前用 python-pptx 打开，确认每页 shape 数 > 1 且含 GRAPHIC_FRAME(chart/table) / AUTO_SHAPE / TEXT_BOX，而非单个 PICTURE 铺满。
+
 ## 子技能
 
 ### ppt-recolor — 一键换色
@@ -104,38 +118,59 @@ python ~/.claude/skills/hg-ppt-generator/scripts/recolor/recolor_ppt.py input.pp
 **位置**: `scripts/page_builder.py`（可直接 import，docstring 含完整 recipe）
 - 坐标铁律：`EMU = px * 9525`（96dpi；1280px=12192000 / 720px=6858000），HTML px 直接当 EMU 坐标，无需换算。
 - `blank_slide()` 清模板取 layout 11(`2_自定义版式`)；`P` 类(rect/tb/runs/para/pill/pic_cover/pic_contain)；`header()`/`red_strip()` 海光骨架；`vw(s,size)` size-aware 文字宽度估算（防药丸/badge 换行——本次踩坑点）。
-- 图表：HTML 用 Chart.js；PPTX 用 matplotlib PNG（`chart_donut`/`chart_bars`/`chart_lines`，facecolor 融卡底 `#FAF5F5`，CJK 字体 `Arial Unicode MS` + `axes.unicode_minus=False`）。
+- 图表：HTML 预览用 Chart.js；**final PPTX 用原生 pptx 图表**（python-pptx `add_chart`，可编辑数据）——见规则 5。matplotlib PNG（`chart_donut`/`chart_bars`/`chart_lines`）仅用于 HTML 预览快照或原生确实无法表达时；final 不接受截图贴图。
 - `extract_assets()` 从源 deck 抽 logo/图复用（`image.blob`，cover/contain 适配）。
 - QA：`soffice --headless --convert-to pdf` → `pdftoppm -png` → Read PNG 裁剪验证文字 fit。
 - 数据诚实（-7.1% 不写"持平"）；CJK 文案先过 humanizer-zh；默认只出**单页 pptx** 不并大 deck（除非用户要）。
 
 ## 自动套用流程（推荐）
 
-skill自带177页模板的语义索引（101页DNAPPT + 76页曙光智算），可按需自动选模板+填充。
+skill自带287页模板的语义索引（通用 template-101 共191页 = 101页DNAPPT[idx 0-100] + 90页曙光智算[idx 101-190]；
+商务 template-096 共96页[merged idx 191-286]），可按需自动选模板+填充。
 
 ### 数据资产
 
 ```
-data/
-  manual_index.md            Obsidian手工分类（101页全标）
+data/                        （运行时只读；★=运行时真正加载的）
+  manual_index.md            Obsidian手工分类（标注191页中的185页）
+  business_report_index.md   商务模板分类索引（96页）
+  business_report_catalog.json 商务模板页面目录
+★ slot_index.json            通用模板语义key索引（191条，idx 0-190）
+★ business_slot_index.json   商务模板语义key索引（96条，idx 0-95）
+★ slot_index_merged.json     合并池（287条 = 191 + 96，商务偏移+191）
+★ framework_archetype.json   framework页几何原型标签（83条，供 route_geometry）
+  ── 以下为构建中间产物，.gitignore 排除、不随包分发、运行时不读 ──
   templates_schema.json      原始shape数据
   templates_classified.json  分类后(content/decoration/picture)
-  templates_core_slots.json  核心槽（969个）
+  templates_core_slots.json  核心槽
   templates_tagged.json      12类别标签
-  slot_index.json            语义key索引（title/kpi_value_N等）
 templates/
-  template-101.pptx         101页母版
+  template-101.pptx          通用母版 191页（20.1MB，图片重：833张位图）
+  template-096.pptx          商务述职母版 96页（2.1MB，近乎纯矢量：1420 freeform）
+  海光模板-灰色背景.pptx      海光标准灰底（page_builder / geometry_page 的底板）
+  海光模板-蓝色背景.pptx      海光标准蓝底（20.4MB）
 scripts/
-  paths.py                   路径常量
-  extract_schema.py          schema抽取（一次性）
-  classify_slots.py          槽位分类（一次性）
-  merge_core_slots.py        核心槽合并（一次性）
-  tag_templates.py           A+B标签（一次性）
-  build_slot_index.py        语义索引（一次性）
-  pick_template.py           模板检索器
-  fill_template.py           填充器（按语义key）
-  extract_subset.py          子集导出器
-  auto_layout.py             端到端入口
+  paths.py                   路径常量（唯一路径源，禁止在别处硬编码模板路径）
+  ── 离线索引构建管线（一次性，重建数据才跑）──
+  extract_schema.py          schema抽取
+  classify_slots.py          槽位分类
+  merge_core_slots.py        核心槽合并
+  tag_templates.py           A+B标签
+  build_slot_index.py        语义索引
+  integrate_business.py      商务模板索引构建+并入合并池
+  ── 运行时：自动套用主链路 ──
+  pick_template.py           模板检索器（按 category 过滤 + score 排序）
+  fill_template.py           填充器（按语义key，保留原格式+超长自动缩字号）
+  extract_subset.py          子集导出器 + build_deck（跨模板 OOXML 合并）
+  auto_layout.py             端到端入口 auto_build()
+  ── 运行时：旁路（不走模板检索）──
+  ppt_geometry.py            GeoKit 参数化几何 + route_geometry 三态路由
+  geometry_page.py           GeoKit 兜底整页生成
+  page_builder.py            手搭单页（HTML预览→1:1镜像）
+  recolor/                   一键换色子技能
+  ── 质控 ──
+  humanize_helper.py         humanizer-zh 润色审计（缺漏则告警/报错）
+  test_merge.py              build_deck 合并不变量测试（6例，无需pytest）
 ```
 
 ### 语义标签分类
@@ -168,9 +203,14 @@ cover, toc, dashboard, framework, timeline, text_list, multi_column, chart_heavy
 
 ### 调用方式
 
+`~/.claude/skills/hg-ppt-generator` 是默认安装位置。装到别处就改这一行——
+**skill 内部不含任何写死的绝对路径**，全部经 `scripts/paths.py` 相对 `__file__` 解析，
+换目录、换用户、换机器都不用改代码。
+
 ```python
 import sys, os
-sys.path.insert(0, os.path.expanduser("~/.claude/skills/hg-ppt-generator/scripts"))
+SKILL = os.path.expanduser("~/.claude/skills/hg-ppt-generator")  # ← 按实际安装路径改
+sys.path.insert(0, os.path.join(SKILL, "scripts"))
 from auto_layout import auto_build
 
 outline = [
@@ -179,7 +219,14 @@ outline = [
         "fields": {"title": "...", "subtitle_1": "..."},
     },
     {
-        "request": {"category": "dashboard", "kpi_count": 4, "title_chars": 16},
+        # text = 这页要讲什么。强烈建议写，通常就是页面标题。
+        "request": {"category": "framework", "text": "海光DCU技术生态架构三层图",
+                    "title_chars": 18},
+        "fields": {"title": "..."},
+    },
+    {
+        "request": {"category": "dashboard", "text": "年度业绩数据看板",
+                    "kpi_count": 4, "title_chars": 16},
         "fields": {"title": "...", "kpi_value_1": "76%", ...},
     },
     ...
@@ -187,15 +234,40 @@ outline = [
 auto_build(outline, "/path/to/output.pptx")
 ```
 
+**`request.text` 不是可选装饰，是检索准确率的主要来源。**
+
+不写 text 时检索只有结构信号（类别、标题字数、KPI/条目个数），分不出架构图和漏斗图。
+framework 有 75 个候选却只能压进 12% 的分数档位，最高分 22 页并列，实际是按索引序号蒙。
+写了 text 之后判别力翻倍（framework 12%→24%，timeline 48%→67%），top1 准确率 70%→85%。
+
+权重设计：语义满分 45 < 结构精确匹配 50。要 6 项就该给 6 项版式，哪怕另一页主题更贴——
+**语义用来打破结构平局，不允许推翻结构。**
+
 ### Pipeline
 
 ```
 outline → [humanizer-zh预处理(中文字段)]
-       → pick_template (规则选slide_idx)
+       → pick_template (结构打分 + request.text 语义打分)
        → fill_slide (按语义key填+自动缩字号)
        → extract_subset (按plan顺序裁剪)
        → output.pptx
 ```
+
+### 检索质量与评测
+
+- **候选池 269 页**（287 减去 18 页错分页，见 `data/pool_exclusions.json`）。
+  那 18 页有合法 category 标签但版式完全不对——`closing` 里的绿色图标网格（95-100，
+  `name` 还写着"结束语"）、`framework` 里的图标库（183-190）、空白封面（101/102）等。
+  渲染全部 287 页目视核对得出，用名单而非规则：python-pptx 只数顶层 shape，
+  group 内容看不见，结构启发式会误伤真页面。
+- **只能有一个池加载器**。`auto_layout.load_all_slides()` 直接调 `pick_template.load_slides()`。
+  历史上两边各读一次 merged 索引，结果一边过滤了错分页、一边没有，
+  auto_build 一直在选那张图标网格当结束页。
+- **评测**：`autoresearch-pick/run_eval.py` 跑 20 个用例并对照 `ground_truth.json` 打分，
+  输出 top1 / top3 / 垃圾页率 / top1平局率。ground_truth 由渲染后目视标注，
+  刻意不使用 name / preview 文本——那是语义打分的输入，用它标注会变成循环论证。
+  **改 `score()` 前后都要跑这个，否则无法区分改进和回归。**
+  当前基线：top1 85% · top3 95% · 垃圾页 0% · 平局 30%。
 
 ### Humanizer-ZH 集成
 
@@ -246,7 +318,7 @@ auto_build(outline, output_path)
 
 ### 第二步：选择模板和布局
 
-**优先参考模板库图形可视化表达。** 拿到 PPT 提纲后，先到模板库（template-101 177页 / template-096 96页）搜索对应内容类型的图形化布局，套用模板的版式骨架，再填入本 deck 内容。
+**优先参考模板库图形可视化表达。** 拿到 PPT 提纲后，先到模板库（template-101 191页 / template-096 96页，合并池共287页）搜索对应内容类型的图形化布局，套用模板的版式骨架，再填入本 deck 内容。
 
 **把提纲转化为图形化界面。** 目标不是"把字排整齐"，而是把文字逻辑翻译成视觉结构：
 - 四层分级 → 金字塔
@@ -378,6 +450,8 @@ kit.sunburst(...icons=icons); kit.ladder(...icons=icons)
 ```
 - 图标随段色**自动反白/红**对比（`_is_light` 判底色），无需手调
 - 补充图标：iconfont.cn 下载 SVG/PNG → 放 `assets/icons/`；绿色等非标准色**先统一刷成 #B01F24**（单色 glyph 重着色，alpha 留边）
+- **卡片标题也配图标**：标题左侧放 Ø36-44px 图标圆盘，让内容页不只有几何页有图标。
+- **按语义选，不按顺序凑**：配错的图标（金融卡片上放动物）比不放更糟——它会主动误导读者。宁可留空也不要随手取一个。
 
 **⚠ 内置关键修复**：python-pptx 写 blockArc 角度 adjustment 用错单位(×100000)，OOXML 角度是 ×60000。
 模块 `_set_blockarc` 已绕过 `.adjustments` 直写 gd 修复。**勿改回 `.adjustments` 设角度**，否则环/扇全乱。
@@ -390,7 +464,7 @@ sunburst 用正角 `[180,360]`，勿用 ≤−180 负角（LibreOffice 绕成整
 skill自带模板（相对路径）：
 
 **通用模板**：
-- 标准配色模板: `templates/template-101.pptx`（177页，已改色）
+- 标准配色模板: `templates/template-101.pptx`（**191页**，已改色；20.1MB，内含833张位图）
 - 手工分类索引: `data/manual_index.md`
 
 **商务述职模板**（2026/05新增）：
@@ -502,6 +576,19 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 - 拿方案 → 验方案 → 造方案（升级链）
 - 造方案 + 商机协同（方案→落地闭环）
 
+### C2. 幻灯片活人感（humanizer-zh 之外的 PPT 专属项）
+
+通用中文降 AI 味交给 [humanizer-zh]（排比过整、空洞形容词、结尾套话、结构对称）。下面几条是**幻灯片语境特有**的，humanizer 管不到，填字前逐条过一遍：
+
+- **排比要留破绽。** 四张卡片全写成"带进X，回答Y"就是机器口吻。保留可扫读的结构，把动词换开：写进来 / 补上 / 给出 / 挂接。
+- **数字长在句子里，不裸奔。** "单张影像处理耗时从 320ms 降到 65ms，降幅 79.7%" 优于 "处理耗时 −79.7%"。裸指标读者要自己脑补基线，句子里的数字自带上下文。
+- **动词用说话的词，不用报告的词。** 挖得还不够深 / 拿来就能用 / 口径不再打架 / 少了内部拉扯。偶尔用带引号的口语提问当锚点：回答「值不值得推」。
+- **证据标签照实留在页面上。** 内部统计 / 待补报告 / 需CRM复核 —— 真团队会标不确定性；每一处都打磨得毫无保留，本身就是 AI 痕迹。这条与 Rule 13 同源。
+- **不对称才像人写的。** 2 个问题对 3 条举措、各自打标签，比硬凑 3 对 3 可信。每页底部挂同一句标语横幅也要删掉。
+- **禁用清单**：赋能/抓手/闭环三件套堆砌、空洞形容词、"X不等于Y——"句式反复用、结尾套话。
+- **卡片内部要填满。** 一张卡里只有两行说明、剩下 60% 空着，读者一眼就看出是生成的。说明写成完整可读的句子，别用电报体碎片。
+- **元信息进药丸标签，不另起一句。** 映射关系、状态、适用范围塞进卡片上的小号暖粉 pill，不要为它多写一行正文。
+
 ### D. 视觉设计铁律
 
 **白底暖卡替代灰底。** 大面积 `#FFFFFF` 留白。卡片底色用 `#F7F2F2` 暖粉（不是 `#D3D6D9` 灰），页面立刻不闷。最终比例：白 6 : 暖粉 3 : 红 1。
@@ -513,6 +600,8 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 **圆角 > 直角。** ISV 药丸 radius=0.5，标签 radius=0.12，卡片 radius=0.06。整份 PPT 不出现直角矩形。圆角 = 亲和，直角 = 冷硬。
 
 **左红条是最好的章节锚。** `0.08in × 0.24in` 红色竖条 + 右侧标题文字——三行代码、零素材，专业感即出。本 deck 出现 20+ 次，零改动。
+
+**主体内容必须水平居中（无例外）。** 左红条标题/副题是 chrome，贴左边缘不动；但正文主体（卡片栅格、图表、表格、赛道条、KPI 行、hub/时间轴）**必须在画布内水平居中**——左右留白相等。常见翻车=正文锚定 `left=70` 但最右只到 ~1030，右边白掉 250px，整页视觉左偏。**验收口径：正文包围盒中心 = 画布中心（1280px 画布 → 640）**，即 `dx = (画布宽 − (minLeft + maxRight)) / 2` 应 ≈ 0。**兜底实现：建完全页后跑一遍居中后处理**——收集 `top ≥ 120px` 的所有正文 shape（排除标题/副题 chrome），按包围盒算 `dx` 后统一 `sh.left += dx`（connector/chart/table/picture/autoshape 的 `.left` 均可平移）。已居中的宽特征（node 行/hub/timeline）算出 `dx≈0` 自动不动，不会过冲。本项目索辰 deck P2/P3/P7-P12/P14 全部踩过右偏。参见 [[feedback_ppt_body_horizontal_center]]。
 
 **白字必并进彩底/深底 shape 内部，禁止独立透明文本框叠放。** 数字徽章 ①②③、白字标签——白字直接写进**有红/深底 solidFill 的矩形自己的 txBody** 里（一个 shape = 填充 + 文字，原子）。**别**用"红方块 + 上面盖一个 NOFILL 白字文本框"：PowerPoint 对叠放文本框的定位/层序处理与 LibreOffice 不同，白字会脱离彩底落到白卡 → **白底白字隐形**。本项目 slide2 ①②③ 踩过。参见 [[feedback_pptx_drawingml_spcpct_unit]]。
 
@@ -549,6 +638,7 @@ for i,(t1,l1,r1,b1,n1) in enumerate(items):
 **建页后：**
 - [ ] `soffice --headless --convert-to pdf` → shapes bounds 交叉检查 → 0 overlap
 - [ ] 右边缘对齐 ≤12.35in（全页统一）
+- [ ] **正文主体水平居中**（左右留白相等，`dx≈0`）——标题/副题 chrome 除外；建完页跑居中后处理兜底 [[feedback_ppt_body_horizontal_center]]
 - [ ] 字体≥8pt，行距≥1.1x（裸 XML 行距 `spcPct val` 记得 ×1000：130%=130000）
 - [ ] 红底文字 = #FFFFFF；白字都在彩底 shape 内部，无独立 NOFILL 白字叠放
 - [ ] 删页后裸zip清 orphan part → dups=[]；插页走 B 节 5 步装配 [[feedback_pptx_raw_xml_slide_insert]]

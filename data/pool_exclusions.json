@@ -1,0 +1,28 @@
+{
+  "_meta": {
+    "purpose": "从检索池中剔除被打错 category 的页。这些页有合法的 category 标签，但版式根本不是该类，被选中即为硬错误。",
+    "discovered": "2026-07-24，把 287 页全部渲染成 PNG 后逐类目视核对得出。",
+    "why_a_list_not_a_rule": "试过用结构特征自动识别（图片数/文本框数/槽位数），不可靠：python-pptx 只数顶层 shape，group 内的内容看不见，idx 171 是完整架构图却只报 2 个 shape。宁可用一张核实过的名单，也不要一条会误伤的规则。",
+    "maintenance": "模板池变动后需重新渲染核对。slide_idx 为 merged 索引（0-190 通用，191-286 商务）。"
+  },
+  "exclusions": [
+    {"slide_idx": 95,  "category": "closing",   "reason": "绿色图标网格，51张图片+1个文本框，非结束页。name 字段写着『结束语』具有误导性。"},
+    {"slide_idx": 96,  "category": "closing",   "reason": "同上，绿色图标网格"},
+    {"slide_idx": 97,  "category": "closing",   "reason": "同上，绿色图标网格"},
+    {"slide_idx": 98,  "category": "closing",   "reason": "同上，绿色图标网格"},
+    {"slide_idx": 99,  "category": "closing",   "reason": "同上，图标页"},
+    {"slide_idx": 100, "category": "closing",   "reason": "同上，绿色图标网格，56张图片"},
+    {"slide_idx": 183, "category": "framework", "reason": "图标库页（互联网云服务），非框架版式"},
+    {"slide_idx": 184, "category": "framework", "reason": "图标库页（通用图标2）"},
+    {"slide_idx": 185, "category": "framework", "reason": "图标库页（制造图标3）"},
+    {"slide_idx": 186, "category": "framework", "reason": "图标库页（箭头/符号）"},
+    {"slide_idx": 187, "category": "framework", "reason": "图标库页（图标5）"},
+    {"slide_idx": 188, "category": "framework", "reason": "图标库页（图标6）"},
+    {"slide_idx": 189, "category": "framework", "reason": "图标库页（交通/物流）"},
+    {"slide_idx": 190, "category": "framework", "reason": "图标库页（综合图标10）"},
+    {"slide_idx": 101, "category": "cover",     "reason": "全空白页，无任何文字"},
+    {"slide_idx": 102, "category": "cover",     "reason": "近空白页，仅1个空文本框"},
+    {"slide_idx": 195, "category": "dashboard", "reason": "章节分隔页（大字『02 工作成果展示』），非数据看板"},
+    {"slide_idx": 212, "category": "timeline",  "reason": "四层金字塔（个人成长），非时间线"}
+  ]
+}

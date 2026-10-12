@@ -24,7 +24,8 @@ Palette (海光): RED #B01F24 (main), DRED #800020 (labels), card #F7F2F2,
 Honest data: label real values, don't round a -7.1% into "持平".
 Humanizer: all CJK prose must pass humanizer-zh BEFORE filling.
 """
-import os
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pptx import Presentation
 from pptx.util import Pt, Emu
 from pptx.dml.color import RGBColor
@@ -42,7 +43,8 @@ MGRAY=RGBColor(0x55,0x55,0x55); CARDBG=RGBColor(0xF7,0xF2,0xF2); BOXBG=RGBColor(
 PINK=RGBColor(0xFF,0xD9,0xDB); UNDER=RGBColor(0xE6,0xD5,0xD6); ICBG=RGBColor(0xC7,0x3A,0x3F)
 REDBG=RGBColor(0xFB,0xEA,0xEA); BOXHEX='#FAF5F5'
 
-DEFAULT_TEMPLATE='/Users/lutianshu/code/hg-ppt-generator/templates/海光模板-灰色背景.pptx'
+from paths import GREY_TEMPLATE
+DEFAULT_TEMPLATE=GREY_TEMPLATE
 CONTENT_LAYOUT=11  # 2_自定义版式 (0 placeholders) in 海光灰底模板
 
 def vw(s, size=8.5):

@@ -15,3 +15,8 @@ MANUAL_INDEX_MD = os.path.join(DATA_DIR, "manual_index.md")
 
 MERGED_SLOT_INDEX = os.path.join(DATA_DIR, "slot_index_merged.json")
 BUSINESS_PPTX = os.path.join(TEMPLATES_DIR, "template-096.pptx")
+
+GREY_TEMPLATE = os.path.join(TEMPLATES_DIR, "海光模板-灰色背景.pptx")
+BLUE_TEMPLATE = os.path.join(TEMPLATES_DIR, "海光模板-蓝色背景.pptx")
+
+POOL_EXCLUSIONS = os.path.join(DATA_DIR, "pool_exclusions.json")

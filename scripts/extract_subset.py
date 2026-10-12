@@ -4,7 +4,7 @@
 Approach: open template, fill selected slides, then remove non-selected slides
 and reorder via sldIdLst manipulation + drop_rel for cleanup.
 """
-import json, os, sys
+import json, os, sys, tempfile
 from pptx import Presentation
 from pptx.util import Pt, Emu
 from pptx.dml.color import RGBColor
@@ -741,7 +741,7 @@ def main():
         },
     ]
 
-    out = "/tmp/bw150_subset.pptx"
+    out = os.path.join(tempfile.gettempdir(), "bw150_subset.pptx")
     n = build_deck(plan, out)
     print(f"saved: {out}")
     print(f"slides in output: {n}")

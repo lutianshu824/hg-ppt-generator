@@ -3,7 +3,7 @@
 当 route_geometry 返回 mode='geokit'(无匹配 framework 模板) 时调用。
 样式对齐 hg-ppt-generator 标准(海光灰底+红条 header+标准色)。
 """
-import os, sys, math
+import os, sys, math, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pptx.util import Pt
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
@@ -101,5 +101,5 @@ if __name__=="__main__":
     spec=dict(archetype="donut", title="新产品开发六大核心策略", subtitle="缺一不可 · 闭环驱动增长",
               page_no="03", sidebar="核心策略",
               items=["产品组合","用户满足","做产品IP","成本价格","购买理由","特色创新"])
-    out="/private/tmp/claude-501/-Users-lutianshu/3dc4b1f2-28b5-480f-92b2-840d3d307b14/scratchpad/geopage_demo.pptx"
+    out=os.path.join(tempfile.gettempdir(), "geopage_demo.pptx")
     build_geometry_page(spec, output_path=out); print("saved", out)

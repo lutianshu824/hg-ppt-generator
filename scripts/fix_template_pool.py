@@ -30,8 +30,8 @@ def step1_recolor_suguang():
     dst = os.path.join(TEMPLATES, 'suguang_recolored.pptx')
     script = os.path.join(RECOLOR, 'recolor_ppt.py')
 
-    venv_python = os.path.expanduser('~/.claude/office-skills/venv/bin/python')
-    return run(f'{venv_python} {script} {src} {dst}')
+    # sys.executable = 当前解释器。写死某个 venv 路径会让别人装的包直接失效。
+    return run(f'{sys.executable} {script} {src} {dst}')
 
 
 def step2_merge_slides():
@@ -175,7 +175,7 @@ def step3_recolor_final():
         print("  ERROR: merged file not found")
         return False
 
-    venv_python = os.path.expanduser('~/.claude/office-skills/venv/bin/python')
+    venv_python = sys.executable
     # Backup current
     backup = os.path.join(TEMPLATES, 'standard-color-before-full-recolor.pptx')
     current = os.path.join(TEMPLATES, 'template-101.pptx')

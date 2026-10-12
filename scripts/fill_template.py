@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fill template slide using semantic slot keys (title, kpi_value_1, etc)."""
-import json
+import json, os, tempfile
 from pptx import Presentation
 from pptx.util import Pt
 from paths import TEMPLATE_PPTX, SLOT_INDEX_JSON
@@ -139,7 +139,7 @@ def main():
     }, slot_index)
     print(f"slide 95: {r}")
 
-    out = "/tmp/fill_test_v2.pptx"
+    out = os.path.join(tempfile.gettempdir(), "fill_test_v2.pptx")
     prs.save(out)
     print(f"\nsaved: {out}")
 
