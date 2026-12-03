@@ -105,7 +105,7 @@ outline = apply_humanized(outline, targets)
 - 图表 → **原生 pptx chart**（`add_chart` + `CategoryChartData`），双击可改数据；禁把 matplotlib / Chart.js 截图当图贴
 - 仪表盘 / 环形进度 → 原生 doughnut chart 或 blockArc shape
 - 文字 → 文本框 runs；表格 → 原生 pptx table
-- 真实照片、外部 logo 和库内 PNG 图标可作独立图片嵌入。图标的容器、标签和连线保持原生可编辑。
+- 真实照片、外部 logo、库内 PNG 图标和实测截图可作独立图片嵌入，但**每张都要在 shape 名里声明用途**：`photo:` / `logo:` / `raster-icon:` / `shot:`。未声明的位图会被 `qa_vector.py` 判为 ERROR。图标的容器、标签和连线保持原生可编辑。
 
 判定：交付前用 python-pptx 打开，确认每页 shape 数 > 1 且含 GRAPHIC_FRAME / AUTO_SHAPE / TEXT_BOX，而非单个 PICTURE 铺满。预览阶段（HTML / 渲染 PNG）可栅格化。
 

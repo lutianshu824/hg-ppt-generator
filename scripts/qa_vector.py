@@ -10,6 +10,16 @@ Exit code 1 when any ERROR is raised. WARN lines do not fail the build — they
 mark things that need a human eye (a card two tones from its ground may be
 intentional; a 3% red area on a text-only page certainly is).
 
+Pictures are allowed but must declare themselves in the shape name:
+
+    photo:<name>        真实照片        — 设备、产品、现场
+    logo:<name>         外部 logo       — 客户、伙伴、供应商
+    raster-icon:<key>   库内 PNG 图标   — assets/icons/ 里的素材
+    shot:<name>         实测截图        — 测试、监控、报错现场
+
+Anything else raises 位图. Charts are not on this list on purpose: a chart must
+be a native pptx chart so its data stays editable.
+
 What it cannot check, and will not pretend to: whether the composition is good,
 whether the content is right, whether the type is well set. Those still need
 `references/05` and a rendered page.
@@ -32,10 +42,29 @@ ALLOWED_STROKES = {round(v, 2) for v in T.STROKE.values()}
 ALLOWED_RADII = {round(v, 1) for v in T.RADIUS.values()}
 
 
+# Pictures are allowed, but each one has to say what it is. The name is the
+# declaration: it shows in PowerPoint's selection pane, so a reviewer can audit
+# the deck without reading this file. An unnamed picture is an error — that is
+# what stops a chart screenshot from passing as a "photo".
+PICTURE_PREFIXES = {
+    "photo": "真实照片",
+    "logo": "外部 logo",
+    "raster-icon": "库内 PNG 图标",
+    "shot": "实测截图",
+}
+
+EMU_PER_INCH = 914400
+MIN_PICTURE_SIDE = 60          # px; anything smaller is a stray asset
+ICON_ASPECT = (0.7, 1.4)       # raster icons should be near-square
+ICON_MAX_PX = 72
+MIN_EFFECTIVE_DPI = 96         # below this the picture is being upscaled
+
+
 class Report:
     def __init__(self):
         self.errors = []
         self.warnings = []
+        self.raster = defaultdict(int)
 
     def error(self, page, check, message):
         self.errors.append((page, check, message))
@@ -65,6 +94,73 @@ def _line_hex(shape):
 def _box(shape):
     left, top = shape.left / PX, shape.top / PX
     return left, top, left + shape.width / PX, top + shape.height / PX
+
+
+def _is_picture(shape):
+    return shape.shape_type is not None and "PICTURE" in str(shape.shape_type)
+
+
+def _picture_kind(shape):
+    """Declared category, from the shape name's prefix, or None."""
+    name = (shape.name or "").casefold()
+    for prefix in PICTURE_PREFIXES:
+        if name.startswith(prefix + ":"):
+            return prefix
+    return None
+
+
+def _effective_dpi(shape):
+    """Native pixels per inch as laid out on the slide."""
+    try:
+        native = shape.image.size[0]
+        inches = shape.width / EMU_PER_INCH
+    except Exception:
+        return None
+    return native / inches if inches > 0 else None
+
+
+def _pictures_under(shapes, index, box):
+    """Pictures whose area covers the text box's centre.
+
+    Contrast on a photo cannot be computed from the file — the text may sit on a
+    bright or a dark part of the same image. Callers must skip the check rather
+    than pass it.
+    """
+    cx = (box[0] + box[2]) / 2
+    cy = (box[1] + box[3]) / 2
+    covering = []
+    for shape in shapes:
+        if not _is_picture(shape):
+            continue
+        l, t, r, b = _box(shape)
+        if l <= cx <= r and t <= cy <= b:
+            covering.append(shape)
+    return covering
+
+
+def _check_picture(report, page, shape, kind):
+    left, top, right, bottom = _box(shape)
+    width, height = right - left, bottom - top
+    short_side = min(width, height)
+
+    if kind == "raster-icon":
+        aspect = width / height if height else 0
+        if not ICON_ASPECT[0] <= aspect <= ICON_ASPECT[1]:
+            report.warn(page, "位图", f"{shape.name} 宽高比 {aspect:.2f} 不像图标，图标应接近正方形")
+        if short_side > ICON_MAX_PX:
+            report.warn(page, "位图", f"{shape.name} 边长 {short_side:.0f}px 超过图标建议的 {ICON_MAX_PX}px")
+    elif kind in ("photo", "shot") and short_side < MIN_PICTURE_SIDE:
+        report.warn(page, "位图", f"{shape.name} 边长 {short_side:.0f}px，小于 {MIN_PICTURE_SIDE}px 建议值")
+
+    dpi = _effective_dpi(shape)
+    if dpi is not None and dpi < MIN_EFFECTIVE_DPI:
+        report.warn(page, "位图",
+                    f"{shape.name} 实际 {dpi:.0f}dpi，低于 {MIN_EFFECTIVE_DPI}dpi，投影会发糊")
+
+    area = width * height / (T.CANVAS_W * T.CANVAS_H)
+    if area >= 0.95:
+        report.warn(page, "位图",
+                    f"{shape.name} 占页面 {area:.0%}，满版位图需确认是否为封面设计")
 
 
 def _page_background(slide):
@@ -114,9 +210,17 @@ def check_deck(path):
 
         # ---- raster
         for shape in shapes:
-            if shape.shape_type is not None and "PICTURE" in str(shape.shape_type):
-                report.error(number, "位图", f"出现图片 shape：{shape.name}。"
-                                            "矢量页只允许真实照片或外部 logo，且需显式豁免。")
+            if not _is_picture(shape):
+                continue
+            kind = _picture_kind(shape)
+            if kind is None:
+                allowed = "、".join(f"{prefix}:（{label}）" for prefix, label in PICTURE_PREFIXES.items())
+                report.error(number, "位图",
+                             f"{shape.name} 未声明用途。改名为 {allowed} 之一；"
+                             "图表必须是原生 chart，不能截图贴图")
+                continue
+            report.raster[kind] += 1
+            _check_picture(report, number, shape, kind)
 
         # ---- stroke weights and radii
         for shape in shapes:
@@ -145,7 +249,14 @@ def check_deck(path):
             if not shape.has_text_frame or not shape.text_frame.text.strip():
                 continue
             box = _box(shape)
-            background = _background_at(shapes, index, box, page)
+            over_image = _pictures_under(shapes, index, box)
+            background = None if over_image else _background_at(shapes, index, box, page)
+            if over_image:
+                # The text may sit on any part of that image; a computed ratio
+                # would be a guess dressed as a measurement.
+                report.warn(number, "文字对比度",
+                            f"文字压在位图 {over_image[0].name} 上，对比度需目视核对："
+                            f"{shape.text_frame.text.strip()[:18]}")
             for paragraph in shape.text_frame.paragraphs:
                 for run in paragraph.runs:
                     if not run.text.strip():
@@ -156,6 +267,8 @@ def check_deck(path):
                     try:
                         colour = str(run.font.color.rgb)
                     except Exception:
+                        continue
+                    if background is None:
                         continue
                     ratio = T.contrast(colour, background)
                     large = size >= 18 or (size >= 14 and run.font.bold)
@@ -200,9 +313,10 @@ def check_deck(path):
         # ---- grid
         for shape in shapes:
             kind = str(shape.shape_type)
-            # The grid governs panels and cards. Text boxes, connectors, freeforms
-            # and circles are positioned by their content or their centre.
-            if any(word in kind for word in ("TEXT_BOX", "LINE", "FREEFORM")):
+            # The grid governs panels and cards. Text boxes, connectors, freeforms,
+            # circles, icons and pictures are positioned by their content or
+            # their subject, not by a column edge.
+            if any(word in kind for word in ("TEXT_BOX", "LINE", "FREEFORM", "PICTURE")):
                 continue
             if shape.name.startswith("icon:"):
                 continue
@@ -211,8 +325,6 @@ def check_deck(path):
                     continue
             except Exception:
                 pass
-            if shape.name.startswith("icon:"):
-                continue
             left = _box(shape)[0]
             if left > 1 and round(left) not in {round(v) for v in GRID_LEFTS}:
                 if not any(abs(left - v) <= 1 for v in GRID_LEFTS):
@@ -242,6 +354,9 @@ def main(argv):
         print(f"WARN   p{page:<3} [{check}] {message}")
     print()
     print(f"{len(report.errors)} error(s), {len(report.warnings)} warning(s)")
+    if report.raster:
+        summary = "，".join(f"{PICTURE_PREFIXES[k]}×{v}" for k, v in sorted(report.raster.items()))
+        print(f"已声明位图：{summary}")
     if report.errors:
         print("按检查项：" + "，".join(f"{k}×{v}" for k, v in sorted(by_check.items())))
     return 1 if report.errors else 0
