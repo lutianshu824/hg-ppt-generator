@@ -2,7 +2,7 @@
 """
 page_builder — hand-build a single PPTX content page 1:1 from a 1280x720 HTML preview.
 
-Mode: when auto_layout/fill_template templates don't fit (dense bespoke pages —
+Mode: when a GeoKit recipe doesn't fit (dense bespoke pages —
 KPI dashboards, comparison columns, logo grids, case studies), design the page as
 an HTML preview (1280x720) for user confirmation, then mirror it here pixel-for-pixel.
 
@@ -109,6 +109,18 @@ class P:
         iw,ih=Image.open(path).size; sc=min(boxw/iw, boxh/ih)
         w=iw*sc; h=ih*sc
         return self.s.shapes.add_picture(path,E(cx+(boxw-w)/2),E(cy+(boxh-h)/2),E(w),E(h))
+
+# Grey house template, content layout 2_自定义版式, shape 矩形 4 (EMU).
+TITLE_SIGNATURE_EMU = (0, 164637, 143339, 627739)
+
+
+def title_signature(p):
+    """Restore the fixed signature on a slide that hides inherited layout shapes."""
+    bar = p.rect(0, 0, 1, 1, fill=RED)
+    bar.left, bar.top, bar.width, bar.height = map(Emu, TITLE_SIGNATURE_EMU)
+    bar.name = "Hygon Title Signature"
+    return bar
+
 
 def header(p, title, sub, pn, sidebar_label):
     """Standard 海光 page chrome: title(21pt red)+sub(10pt gray)+red bar +

@@ -21,6 +21,3 @@ BUSINESS_PPTX = os.path.join(TEMPLATES_DIR, "template-096.pptx")
 
 GREY_TEMPLATE = os.path.join(TEMPLATES_DIR, "海光模板-灰色背景.pptx")
 BLUE_TEMPLATE = os.path.join(TEMPLATES_DIR, "海光模板-蓝色背景.pptx")
-
-POOL_EXCLUSIONS = os.path.join(DATA_DIR, "pool_exclusions.json")
-FRAMEWORK_ARCHETYPE = os.path.join(DATA_DIR, "framework_archetype.json")

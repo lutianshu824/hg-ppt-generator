@@ -1,6 +1,11 @@
 {
-  "_meta": "framework 模板页几何原型标签。渲染识别(2026-06-30)。slide_idx=merged索引(std=原值, biz=原值+191)。archetype∈GeoKit原型|other。用于 route_geometry 模板优先匹配。other=无GeoKit对应,永远走模板。",
+  "_meta": "framework 模板页几何原型标签。渲染识别(2026-06-30)。slide_idx=merged索引(std=原值, biz=原值+191)。archetype∈GeoKit原型|other。verified_items 为逐页渲染核实的主图项数；未核实项数的模板不进入确定性几何路由。other=无GeoKit对应。",
   "_archetypes": ["donut","sunburst","funnel","hub","cylinder_stack","pyramid_inverted","mountain","ladder","other"],
+  "verified_items": {
+    "6": 3, "10": 6, "13": 4, "17": 3, "36": 3,
+    "47": 3, "48": 4, "61": 6, "84": 4, "86": 8,
+    "202": 4, "221": 5, "270": 4, "275": 5, "278": 4, "279": 4
+  },
   "tags": {
     "3": "sunburst", "6": "cylinder_stack", "8": "ladder", "10": "donut",
     "13": "funnel", "14": "other", "17": "funnel", "19": "other",

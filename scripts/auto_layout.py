@@ -1,27 +1,14 @@
 #!/usr/bin/env python3
-"""End-to-end: outline → pick → fill → extract → output pptx.
+"""Build an editable GeoKit deck from an outline.
 
-Outline format: list of dicts, each with `request` (for picker) and `fields` (for filler).
+Each entry has a `request` describing the geometry and `fields` with slide text.
 """
-import os, sys, tempfile
+import os, re, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pick_template import pick, load_slides
-from extract_subset import build_deck
 from humanize_helper import humanization_gaps
 from ppt_geometry import route_geometry
 
-
-
-def load_all_slides():
-    """The candidate pool, from pick_template so both see the same slides.
-
-    This used to read MERGED_SLOT_INDEX directly. That second loader silently
-    skipped the mis-categorised-page exclusions, so auto_build kept picking the
-    green icon-grid pages for `closing` while the picker's own tests showed them
-    filtered out. One pool, one loader.
-    """
-    return load_slides()
 
 def _audit_humanization(outline, strict_humanize):
     """Surface Chinese fields that never went through humanizer-zh.
@@ -48,141 +35,109 @@ def _audit_humanization(outline, strict_humanize):
     print(report)
 
 
+def _geometry_spec(req, fields, archetype, count):
+    """Translate the existing flat outline fields into an editable GeoKit page."""
+    labels = sorted(int(key[6:]) for key in fields if re.fullmatch(r"label_[1-9][0-9]*", key))
+    if not labels or labels != list(range(1, (count or len(labels)) + 1)):
+        raise ValueError("GeoKit needs one label_1 … label_N field for each item.")
+    shared = {"title", "subtitle", "subtitle_1", "page_no", "sidebar"}
+    if archetype in ("donut", "hub", "branch_tree"):
+        shared.add("center")
+    if archetype == "dimension_compare":
+        shared.update(("left_title", "right_title"))
+    if archetype == "topology":
+        shared.add("link_label")
+    if archetype == "path_compare":
+        for lane in (1, 2):
+            shared.update(f"{prefix}_{lane}" for prefix in ("lane", "entry", "container"))
+            shared.update(f"link_{lane}_{i}" for i in range(1, len(labels) // 2))
+    if archetype == "swimlane":
+        shared.update(("lane_1", "lane_2", "lane_3"))
+    if archetype == "merge_split":
+        shared.update(("center", "center_detail", "input_title", "output_title"))
+    if archetype == "set_intersection":
+        shared.update(("set_a", "set_b", "universe"))
+    if archetype == "stage_band":
+        shared.update(f"{prefix}_{i}" for i in labels for prefix in ("date", "milestone"))
+    if "subtitle" in fields and "subtitle_1" in fields and fields["subtitle"] != fields["subtitle_1"]:
+        raise ValueError("GeoKit accepts a single subtitle.")
+    item_fields = ("label", "left", "right") if archetype == "dimension_compare" else ("label", "detail")
+    supported = shared | {f"{prefix}_{i}" for i in labels for prefix in item_fields}
+    unknown = fields.keys() - supported
+    if unknown:
+        raise ValueError(f"Unmapped GeoKit fields: {', '.join(sorted(unknown))}")
+    spec = {key: value for key, value in fields.items() if key in shared}
+    spec.setdefault("subtitle", spec.pop("subtitle_1", ""))
+    spec["archetype"] = archetype
+    if archetype == "swimlane":
+        spec["lanes"] = [spec.pop(f"lane_{i}") for i in (1, 2, 3) if f"lane_{i}" in spec]
+        spec["step_lanes"] = req.get("step_lanes", [])
+    if archetype == "merge_split":
+        spec["input_count"] = req.get("input_count")
+    if archetype == "set_intersection":
+        spec["outside_details"] = req.get("outside_details", False)
+    spec["items"] = [{key: fields.get(f"{key}_{i}", "") for key in item_fields} for i in labels]
+    spec["icons"] = req.get("icons") or []
+    if req.get("colors"):
+        spec["colors"] = req["colors"]
+    if req.get("focus_item") is not None:
+        spec["focus_item"] = req["focus_item"]
+    return spec
+
+
 def auto_build(outline, output_path, strict_humanize=False):
-    """Build pptx from high-level outline.
+    """Build native GeoKit pages in outline order and return their specs."""
+    from geometry_page import build_geometry_page
 
-    outline: list of {request: {...}, fields: {...}}
-    strict_humanize: raise instead of warn when Chinese fields were not
-        run through humanizer-zh (see _audit_humanization).
-    Returns: list of (request, picked_slide_idx, fields)
-
-    Picks from merged 287-slide pool (191 standard + 96 business).
-    Cross-template plans: builds each template subset separately,
-    then merges via OOXML. Single-template plans use fast path.
-    """
+    if not outline:
+        raise ValueError("请至少提供一页 GeoKit 提纲。")
     _audit_humanization(outline, strict_humanize)
-    slides = load_all_slides()
     plan = []
-    log = []
-    geokit_defer = []
-    for entry in outline:
+    for page, entry in enumerate(outline, 1):
         req = entry["request"]
         fields = entry.get("fields", {})
+        if req.get("prefer_sid") is not None or req.get("prefer_geokit") is False:
+            raise ValueError(f"第 {page} 页请求套用模板。请改为 GeoKit 配方。")
+        if req.get("category") != "geometry":
+            raise ValueError(f"第 {page} 页需要 category='geometry'。自动套模板已移除，定制页可用 page_builder。")
+        label_count = sum(bool(re.fullmatch(r"label_[1-9][0-9]*", key)) for key in fields)
+        count = req.get("items")
+        if count is None:
+            count = label_count or None
+        elif type(count) is not int or count < 1:
+            raise ValueError(f"第 {page} 页的 items 需要为正整数。")
+        rt = route_geometry(req.get("text", ""), count, archetype=req.get("archetype"))
+        if rt["mode"] == "model":
+            raise ValueError(f"第 {page} 页无法确定几何版式。请明确关系和项数。")
+        plan.append({"geometry": _geometry_spec(req, fields, rt["archetype"], count)})
 
-        # 几何页：模板优先路由(route_geometry)。模板有匹配原型 → 走模板; 否则交 GeoKit/模型
-        if req.get("category") == "geometry":
-            rt = route_geometry(req.get("text", ""), req.get("items"))
-            if rt["mode"] == "template":
-                # 在候选 framework 模板中选(默认首个; 可在 req['prefer_sid'] 指定)
-                sid = req.get("prefer_sid") or rt["candidates"][0]
-                plan.append({"slide_idx": sid, "fields": fields})
-                log.append((f"geo→{rt['archetype']}", sid, f"tpl {rt['candidates']}"))
-                continue
-            elif rt["mode"] == "geokit":
-                geokit_defer.append((rt, fields, req))
-                print(f"NOTE: 几何页 '{rt['archetype']}' 无匹配模板 → 用 geometry_page.build_geometry_page() "
-                      f"单独生成 (icons_hint={rt['icons_hint']})")
-                continue
-            else:
-                print(f"WARN: 几何信号不清 ({req.get('text','')[:24]}) → 交 Claude 决策树判断")
-                continue
-
-        top = pick(req, slides, top_n=1)
-        if not top:
-            print(f"WARN: no template for {req}")
-            continue
-        sid = top[0][0]
-        plan.append({"slide_idx": sid, "fields": fields})
-        log.append((req["category"], sid, top[0][3]["name"]))
-
-    # Detect template mix. Keyed by slide_idx, never by list position: `slides`
-    # is the filtered pool (269 after exclusions), so `slides[sid]` reads a
-    # different page than merged index `sid` means — which is how this log line
-    # came to label a standard closing page as [business].
-    by_idx = {s["slide_idx"]: s for s in slides}
-    sources = {by_idx.get(e["slide_idx"], {}).get("_source", "standard") for e in plan}
-
-    if len(sources) > 1:
-        print(f"NOTE: cross-template plan ({sources}), using merged build")
-
-    n = build_deck(plan, output_path)
-    print(f"\nbuilt: {output_path} ({n} slides)")
-    print("\nplan:")
-    for cat, sid, name in log:
-        src = f" [{by_idx[sid].get('_source', '?')}]" if sid in by_idx else ""
-        print(f"  [{cat:13}] slide {sid:3}{src:10} - {name}")
+    prs = None
+    for entry in plan:
+        prs, _ = build_geometry_page(entry["geometry"], prs=prs)
+    prs.save(output_path)
+    print(f"built: {output_path} ({len(prs.slides)} slides)")
     return plan
 
 
 def main():
-    """BW150 海光DCU性能报告 — 7页demo."""
     outline = [
-        # 1. 封面
         {
-            "request": {"category": "cover", "title_chars": 14},
+            "request": {"category": "geometry", "archetype": "branch_tree"},
             "fields": {
-                "title": "海光DCU BW系列性能分析",
-                "subtitle_1": "汇报人  陆天舒      2026年5月",
+                "title": "Deployment responsibilities", "center": "Service deployment",
+                "label_1": "Infrastructure", "label_2": "Serving", "label_3": "Validation",
             },
         },
-        # 2. 目录4章
         {
-            "request": {"category": "toc", "item_count": 4, "title_chars": 12},
+            "request": {"category": "geometry", "archetype": "dimension_compare"},
             "fields": {
-                "title": "目录 · CONTENTS",
-                "toc_item_1": "BW系列产品矩阵\n四款型号定位与差异",
-                "toc_item_2": "大模型推理性能\n吞吐与时延实测",
-                "toc_item_3": "瓶颈分析\n显存带宽与算力利用率",
-                "toc_item_4": "下一代规划\nBW200预研与目标",
-            },
-        },
-        # 3. KPI看板 - BW150性能数据
-        {
-            "request": {"category": "dashboard", "kpi_count": 4, "title_chars": 16},
-            "fields": {
-                "title": "BW150 大模型推理关键指标",
-                "kpi_value_1": "76%",
-                "kpi_value_2": "65%",
-                "kpi_value_3": "92%",
-                "kpi_value_4": "88%",
-            },
-        },
-        # 4. 时间线 - 研发路线
-        {
-            "request": {"category": "timeline", "item_count": 5, "title_chars": 14},
-            "fields": {
-                "title": "BW系列研发与发布路径",
-                "timeline_label_1_1": "BW100",
-                "timeline_label_1_2": "BW150",
-                "timeline_label_1_3": "BW1000",
-                "timeline_label_1_4": "BW1100",
-                "timeline_label_1_5": "BW200",
-            },
-        },
-        # 5. 4列对比 - 4款型号
-        {
-            "request": {"category": "multi_column", "item_count": 4, "title_chars": 14},
-            "fields": {
-                "title": "BW系列四款型号横向对比",
-            },
-        },
-        # 6. 图表+文字
-        {
-            "request": {"category": "chart_text", "title_chars": 14},
-            "fields": {
-                "title": "BW150 月度推理任务量",
-            },
-        },
-        # 7. 结束页
-        {
-            "request": {"category": "closing", "title_chars": 18},
-            "fields": {
-                "title": "DCU生态再加速，国产算力新篇章",
+                "title": "Deployment options", "left_title": "Colocated", "right_title": "Disaggregated",
+                "label_1": "Execution", "left_1": "Shared instance", "right_1": "Separate instances",
+                "label_2": "Cache transfer", "left_2": "Within instance", "right_2": "Across instances",
             },
         },
     ]
-
-    auto_build(outline, os.path.join(tempfile.gettempdir(), "bw150_e2e.pptx"))
+    auto_build(outline, os.path.join(tempfile.gettempdir(), "geokit_demo.pptx"), strict_humanize=True)
 
 
 if __name__ == "__main__":
