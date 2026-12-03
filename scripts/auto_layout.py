@@ -40,7 +40,7 @@ def _geometry_spec(req, fields, archetype, count):
     labels = sorted(int(key[6:]) for key in fields if re.fullmatch(r"label_[1-9][0-9]*", key))
     if not labels or labels != list(range(1, (count or len(labels)) + 1)):
         raise ValueError("GeoKit needs one label_1 … label_N field for each item.")
-    shared = {"title", "subtitle", "subtitle_1", "page_no", "sidebar"}
+    shared = {"title", "subtitle", "subtitle_1", "page_no", "section", "sidebar"}
     if archetype in ("donut", "hub", "branch_tree"):
         shared.add("center")
     if archetype == "dimension_compare":
@@ -112,7 +112,10 @@ def auto_build(outline, output_path, strict_humanize=False):
         plan.append({"geometry": _geometry_spec(req, fields, rt["archetype"], count)})
 
     prs = None
-    for entry in plan:
+    for number, entry in enumerate(plan, 1):
+        # Pages number themselves unless the outline already said so; a deck
+        # without page numbers is a deck nobody can cite in a meeting.
+        entry["geometry"].setdefault("page_no", number)
         prs, _ = build_geometry_page(entry["geometry"], prs=prs)
     prs.save(output_path)
     print(f"built: {output_path} ({len(prs.slides)} slides)")

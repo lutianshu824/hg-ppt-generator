@@ -1,196 +1,144 @@
 #!/usr/bin/env python3
 """
-ppt_geometry.py — 参数化几何 shape 生成器（hg-ppt-generator 几何组件库）
+ppt_geometry.py — parametric geometry for hg-ppt-generator.
 
-来源：对模板池 101 页 DNAPPT 母版逐 shape 拆解 + 解析推导 + 渲染验证（原型参数与构造法
-见 SKILL.md references/02-GeoKit几何配方.md）。
-几何、文字与连线为原生 PPT 对象，图标可嵌入 PNG。颜色默认使用海光红 #B01F24。
+Every shape here is a native PowerPoint object: preset geometry, freeform
+polygons, real connectors. Nothing is rasterised. Icons come from
+`vector_icons`, which emits `custGeom` strokes rather than PNGs.
 
-⚠ 关键内置修复：python-pptx 写 blockArc/弧/扇角度 adjustment 用错单位(×100000)，
-   OOXML 角度单位是 ×60000。本模块绕过 .adjustments 直接写 gd（见 _set_blockarc）。
+Colour, stroke weight, radius and spacing come from `design_tokens`. The old
+version hard-coded hexes and drew 97% of its lines at ≤1.25pt, which is why the
+output read as a wireframe: without a weight hierarchy there is no hierarchy.
 
-用法：
-    from ppt_geometry import GeoKit
-    kit = GeoKit()                         # 默认海光红 #B01F24
-    kit.donut(slide, cx=640, cy=400, outer_r=170, n=6)
-    kit.funnel(slide, cx=300, top_y=120, n=4)
-    kit.sunburst(slide, cx=640, cy=600, r=300, n=8)   # 半圆
-    kit.cylinder_stack(slide, cx=640, top_y=120, n=3)
-    kit.hub(slide, cx=640, cy=360)
-    kit.mountain(slide); kit.ladder(slide)
-坐标单位 px（1280×720 画布基准），内部 ×9525 转 EMU。
+⚠ Built-in fix: python-pptx writes blockArc / arc angle adjustments in the wrong
+   unit (×100000). OOXML uses ×60000. `_set_blockarc` bypasses `.adjustments`
+   and writes the `gd` values directly.
+
+Coordinates are px on a 1280 × 720 canvas; `E()` converts to EMU.
 """
-import math, os, re, sys, atexit, tempfile
-from functools import lru_cache
-from io import BytesIO
-from pathlib import Path
-from pptx.util import Emu, Pt
-from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
-from pptx.enum.dml import MSO_LINE_DASH_STYLE
-from pptx.oxml.xmlchemy import OxmlElement
+import math
+import sys
+import os
+
 from pptx.dml.color import RGBColor
+from pptx.enum.dml import MSO_LINE_DASH_STYLE
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.oxml.ns import qn
-from PIL import Image as _PIL
+from pptx.oxml.xmlchemy import OxmlElement
+from pptx.util import Emu, Pt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from paths import ICON_DIR
 
-PX = 9525
-def E(px): return Emu(int(round(px * PX)))
-def _rgb(h): return RGBColor.from_string(h.lstrip('#'))
-def _is_light(h):
-    h=h.lstrip('#'); r,g,b=int(h[0:2],16),int(h[2:4],16),int(h[4:6],16)
-    return (0.299*r+0.587*g+0.114*b) > 150   # 亮底→图标用红，暗底→白
+import design_tokens as T
+from design_tokens import E, NEUTRAL, BRAND, STROKE, SURFACE, strip_style
+from vector_icons import ICONS, draw_icon, suggest_icon  # re-exported for callers
 
-# ---- iconfont 素材库（DNAPPT 模板抽取 324 图标，已统一标准红，详 assets/icons/）----
-# Names requested but absent from assets/icons. Collected and reported once at
-# exit: a missing icon draws nothing and raises nothing, so without this the
-# only symptom is a diagram that is quietly emptier than intended.
-_MISSING_ICONS = set()
+PX = T.PX
+RED = T.RED
+INK = T.INK
+WHITE = T.WHITE
 
 
-def _flush_missing_icons():
-    if _MISSING_ICONS:
-        print(
-            f"WARNING: {len(_MISSING_ICONS)} icon(s) not found in {ICON_DIR} — "
-            f"those nodes were drawn without an icon: "
-            + ", ".join(sorted(_MISSING_ICONS)),
-            file=sys.stderr,
-        )
+def _rgb(h):
+    """Accept a hex string or an already-built RGBColor. Call sites mix the two
+    (tokens hand out hex, page_builder hands out RGBColor) and a silent
+    AttributeError deep inside a draw call is a bad place to find out."""
+    if isinstance(h, RGBColor):
+        return h
+    return RGBColor.from_string(h.lstrip("#").upper())
 
 
-atexit.register(_flush_missing_icons)
-@lru_cache(maxsize=128)
-def _icon_bytes(path, tint):
-    """Return the alpha-cropped glyph and its size, ready to embed."""
-    with _PIL.open(path) as source:
-        image = source.convert("RGBA")
-    alpha = image.getchannel("A")
-    bounds = alpha.getbbox()
-    if not bounds:
-        raise ValueError(f"Empty icon: {path}")
-    image = image.crop(bounds)
-    if tint:
-        color = tuple(_rgb(tint))
-        tinted = _PIL.new("RGBA", image.size, (*color, 255))
-        tinted.putalpha(image.getchannel("A"))
-        image = tinted
-    stream = BytesIO()
-    image.save(stream, format="PNG")
-    return stream.getvalue(), image.size
+def _mix(start, end, t):
+    """Linear RGB mix of two hex colours."""
+    a = [int(start.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    b = [int(end.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    return "".join(f"{round(a[i] + (b[i] - a[i]) * t):02X}" for i in range(3))
 
 
-def icon_list():
-    """列出可用图标文件名。"""
-    return sorted(f for f in os.listdir(ICON_DIR) if f.endswith(".png")) if os.path.isdir(ICON_DIR) else []
-
-# Reuse the line icons from the existing asset library. Keys are stable API names.
-SEMANTIC_ICONS = {
-    "server": (34, ("服务器", "计算节点", "物理机", "server")),
-    "router": (32, ("路由器", "请求分发", "router", "网关")),
-    "network": (243, ("集合通信", "通信", "互联", "网络", "rdma")),
-    "chip": (225, ("设备与驱动", "加速卡", "芯片", "dcu")),
-    "api": (212, ("应用接入", "服务接口", "api")),
-    "model": (6, ("推理框架", "确认模型", "模型", "sglang", "vllm")),
-    "toolkit": (245, ("准备环境", "开发工具包", "运行环境", "工具包", "dtk")),
-    "data": (64, ("加载权重", "数据导入", "权重")),
-    "cache": (268, ("kv cache", "缓存")),
-    "verify": (118, ("验证精度", "验证", "验收", "核对")),
-    "benchmark": (224, ("对比性能", "基准", "压测", "耗时", "时延")),
-    "monitor": (224, ("运行监控", "监控", "观测")),
-    "document": (67, ("部署指引", "报告", "文档", "手册")),
-    "container": (206, ("容器", "镜像", "docker")),
-    "security": (74, ("安全", "鉴权", "防护")),
-    "cloud": (42, ("云端", "云服务", "cloud")),
-    "search": (76, ("检索", "查询", "搜索")),
-    "delivery": (13, ("交付", "合作", "签约")),
-}
+def ramp(count, start=BRAND[200], end=BRAND[700]):
+    """Monotonic tonal ramp. Use it only where position carries meaning — a
+    funnel's stages, a chevron band's order. For a cycle or an unordered set,
+    one tone plus gaps is the honest encoding; alternating two colours would
+    imply an emphasis the data does not have."""
+    if count <= 1:
+        return [end]
+    return [_mix(start, end, i / (count - 1)) for i in range(count)]
 
 
-def suggest_icon(label):
-    """Pick the longest known label match. Leave ambiguous matches empty."""
-    text = label.casefold()
-    hits = []
-    for key, (_, aliases) in SEMANTIC_ICONS.items():
-        for alias in aliases:
-            if alias.isascii():
-                found = re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", text)
-            else:
-                found = alias in text
-            if found:
-                hits.append((len(alias), key))
-    if not hits:
-        return None
-    longest = max(length for length, _ in hits)
-    keys = {key for length, key in hits if length == longest}
-    return keys.pop() if len(keys) == 1 else None
+def tones(count, focus=None, base=BRAND[200], accent=BRAND[700]):
+    """One tone for every segment, with an optional focus segment in accent."""
+    return [accent if i == focus else base for i in range(count)]
 
-
-# 海光/DNAPPT 标准色板
-RED   = "B01F24"  # 主色 (skill 口径; DNAPPT 版用 A32D2D)
-INK   = "262626"
-DKGRY = "727272"
-MIDGY = "B5B5B5"
-LTGRY = "D3D6D9"
-WHITE = "FFFFFF"
-PALE  = "F7F2F2"
 
 class GeoKit:
-    def __init__(self, primary=RED, light=LTGRY, ink=INK, white=WHITE):
-        self.primary=primary; self.light=light; self.ink=ink; self.white=white
+    def __init__(self, primary=BRAND[700], light=NEUTRAL[200], ink=INK, white=WHITE):
+        self.primary = primary
+        self.light = light
+        self.ink = ink
+        self.white = white
 
-    # ---------- 内部工具 ----------
-    def _solid(self, sh, hexcol):
-        sh.fill.solid()
-        sh.fill.fore_color.rgb = _rgb(hexcol)
-        sh.line.fill.background()
-        sh.shadow.inherit = False
+    # ---------------------------------------------------------------- helpers
+    def _solid(self, shape, hex_color):
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = _rgb(hex_color)
+        shape.line.fill.background()
+        strip_style(shape)
 
-    def icon(self, slide, cx, cy, size, icon, tint="FFFFFF", badge=False):
-        """Embed a semantic key, a library filename, or an absolute image path."""
-        if not icon:
-            return None
-        if icon in SEMANTIC_ICONS:
-            icon = f"icon_{SEMANTIC_ICONS[icon][0]:03d}.png"
-        path = Path(ICON_DIR) / icon
-        if not path.is_file():
-            _MISSING_ICONS.add(path.name)
-            return None
-        if badge:
-            diameter = size * 1.44
-            base = slide.shapes.add_shape(
-                MSO_SHAPE.OVAL, E(cx - diameter / 2), E(cy - diameter / 2),
-                E(diameter), E(diameter),
-            )
-            self._solid(base, self.white)
-            tint = tint or self.primary
-        data, (iw, ih) = _icon_bytes(str(path), tint)
-        scale = size / max(iw, ih)
-        w, h = iw * scale, ih * scale
-        return slide.shapes.add_picture(BytesIO(data), E(cx - w / 2), E(cy - h / 2), E(w), E(h))
+    def _flat(self, shape, fill=None, line=None, weight="structure"):
+        strip_style(shape)
+        if fill is None:
+            shape.fill.background()
+        else:
+            shape.fill.solid()
+            shape.fill.fore_color.rgb = _rgb(fill)
+        if line is None:
+            shape.line.fill.background()
+        else:
+            shape.line.color.rgb = _rgb(line)
+            shape.line.width = Pt(STROKE[weight])
+        return shape
 
-    # Keep the original name for existing component callers.
+    def icon(self, slide, cx, cy, size, key, color=None, **_):
+        """Native vector icon centred on (cx, cy). `size` is the live area.
+
+        Unknown keys return None rather than substituting a nearby glyph — a
+        wrong icon is worse than no icon.
+        """
+        return draw_icon(slide, cx, cy, size, key, color or self.primary)
+
     _icon = icon
 
-    def connect(self, slide, start, end, *, color=MIDGY, width=1.25, arrow=False, dashed=False):
-        """Native PowerPoint connector. start/end are (x, y) pairs in px."""
+    def connect(self, slide, start, end, *, color=None, weight="structure",
+                arrow=False, dashed=False):
+        """Native connector between two px points."""
         connector = slide.shapes.add_connector(
             MSO_CONNECTOR.STRAIGHT, E(start[0]), E(start[1]), E(end[0]), E(end[1])
         )
-        connector.line.color.rgb = _rgb(color)
-        connector.line.width = Pt(width)
+        strip_style(connector)
+        connector.line.color.rgb = _rgb(color or NEUTRAL[400])
+        connector.line.width = Pt(STROKE[weight])
         if dashed:
             connector.line.dash_style = MSO_LINE_DASH_STYLE.DASH
         if arrow:
             head = OxmlElement("a:tailEnd")
             head.set("type", "triangle")
+            head.set("w", "med")
+            head.set("len", "med")
             connector.line._get_or_add_ln().append(head)
         return connector
 
-    def _set_blockarc(self, sh, start_deg, end_deg, inner_frac):
-        """DrawingML stores normalized angles and thickness relative to the diameter."""
-        geom = sh._element.find('.//' + qn('a:prstGeom'))
-        guides = geom.find(qn('a:avLst'))
+    def port(self, slide, x, y, color=None, size=5):
+        """A small filled disc marking where a connector meets a node."""
+        dot = slide.shapes.add_shape(
+            MSO_SHAPE.OVAL, E(x - size / 2), E(y - size / 2), E(size), E(size)
+        )
+        self._solid(dot, color or NEUTRAL[400])
+        return dot
+
+    def _set_blockarc(self, shape, start_deg, end_deg, inner_frac):
+        """DrawingML stores normalised angles and thickness relative to the diameter."""
+        geom = shape._element.find(".//" + qn("a:prstGeom"))
+        guides = geom.find(qn("a:avLst"))
         for child in list(guides):
             guides.remove(child)
         values = {
@@ -199,59 +147,84 @@ class GeoKit:
             "adj3": round((1 - inner_frac) * 50000),
         }
         for name, value in values.items():
-            guides.append(guides.makeelement(qn('a:gd'), {"name": name, "fmla": f"val {value}"}))
+            guides.append(guides.makeelement(qn("a:gd"), {"name": name, "fmla": f"val {value}"}))
 
-    # ---------- 1. 甜甜圈环 (验证✅ s54) ----------
+    def _polygon(self, slide, points):
+        """Editable freeform polygon from px points."""
+        x, y = points[0]
+        builder = slide.shapes.build_freeform(E(x), E(y), scale=1.0)
+        builder.add_line_segments([(E(px), E(py)) for px, py in points[1:]], close=True)
+        shape = builder.convert_to_shape()
+        strip_style(shape)
+        return shape
+
+    # ---------------------------------------------------------------- rings
     def donut(self, slide, cx, cy, outer_r, n=6, inner_frac=0.52, gap_deg=3,
-              colors=None, hub=True, start_top=True, icons=None, icon_size=44):
-        """N 等分扇环。colors=填充色列表(循环)。icons=每段图标文件名列表(嵌段中心，自动反白/红)。"""
+              colors=None, hub=True, start_top=True, icons=None, icon_size=24,
+              focus=None):
+        """N equal ring segments. Defaults to one tone; pass `focus` (0-based) to
+        pull one segment into the accent."""
         self._check_arc(n, inner_frac, gap_deg, 360)
-        colors = colors or [self.primary, self.light]
-        side = outer_r*2; left, top = cx-outer_r, cy-outer_r
-        base = -90 if start_top else 0   # -90°=12点钟
-        mid_r = outer_r*(1+inner_frac)/2
-        shapes=[]
+        colors = colors or tones(n, focus)
+        side = outer_r * 2
+        left, top = cx - outer_r, cy - outer_r
+        base = -90 if start_top else 0
+        mid_r = outer_r * (1 + inner_frac) / 2
+        shapes = []
         for k in range(n):
-            a0 = base + k*360/n + gap_deg/2
-            a1 = base + (k+1)*360/n - gap_deg/2
+            a0 = base + k * 360 / n + gap_deg / 2
+            a1 = base + (k + 1) * 360 / n - gap_deg / 2
             col = colors[k % len(colors)]
-            sh = slide.shapes.add_shape(MSO_SHAPE.BLOCK_ARC, E(left),E(top),E(side),E(side))
-            self._set_blockarc(sh, a0, a1, inner_frac)
-            self._solid(sh, col)
-            shapes.append(sh)
+            shape = slide.shapes.add_shape(MSO_SHAPE.BLOCK_ARC, E(left), E(top), E(side), E(side))
+            self._set_blockarc(shape, a0, a1, inner_frac)
+            self._solid(shape, col)
+            shapes.append(shape)
             if icons:
-                ic = icons[k % len(icons)]
-                ma = math.radians(base + (k+0.5)*360/n)
-                ix, iy = cx+mid_r*math.cos(ma), cy+mid_r*math.sin(ma)
-                tint = self.primary if _is_light(col) else self.white
-                self._icon(slide, ix, iy, icon_size, ic, tint=tint)
+                angle = math.radians(base + (k + 0.5) * 360 / n)
+                self.icon(slide, cx + mid_r * math.cos(angle), cy + mid_r * math.sin(angle),
+                          icon_size, icons[k % len(icons)],
+                          color=T.readable_on(col))
         if hub:
-            self._concentric(slide, cx, cy, outer_r*inner_frac*1.04)
+            self._concentric(slide, cx, cy, outer_r * inner_frac * 1.04)
         return shapes
 
-    # ---------- 2. 半圆 sunburst (验证✅ s3) ----------
+    def _ring_segment(self, slide, cx, cy, outer_r, inner_r, a0, a1, step_deg=3):
+        """One ring segment as a freeform.
+
+        `blockArc` is a full-circle preset: a half disc drawn with it carries a
+        bounding box twice as tall as its ink, which runs off the canvas, makes
+        the shape hard to select in PowerPoint, and defeats the "nothing outside
+        the page" check. A freeform's bounds are its ink.
+        """
+        outer = []
+        inner = []
+        steps = max(2, int(math.ceil(abs(a1 - a0) / step_deg)))
+        for i in range(steps + 1):
+            angle = math.radians(a0 + (a1 - a0) * i / steps)
+            outer.append((cx + outer_r * math.cos(angle), cy + outer_r * math.sin(angle)))
+            inner.append((cx + inner_r * math.cos(angle), cy + inner_r * math.sin(angle)))
+        return self._polygon(slide, [*outer, *reversed(inner)])
+
     def sunburst(self, slide, cx, cy, r, n=8, inner_frac=0.45, gap_deg=2,
-                 colors=None, span_deg=180, start_deg=180, icons=None, icon_size=40):
-        """半圆默认从 9 点钟经过顶部扫到 3 点钟。"""
+                 colors=None, span_deg=180, start_deg=180, icons=None, icon_size=24,
+                 focus=None):
+        """Half disc, 9 o'clock over the top to 3 o'clock."""
         self._check_arc(n, inner_frac, gap_deg, span_deg)
-        colors = colors or [self.primary, self.light]
-        side=r*2; left,top=cx-r, cy-r
-        mid_r = r*(1+inner_frac)/2
-        shapes=[]
-        step=span_deg/n
+        colors = colors or tones(n, focus)
+        mid_r = r * (1 + inner_frac) / 2
+        shapes = []
+        step = span_deg / n
         for k in range(n):
-            a0 = start_deg + k*step + gap_deg/2
-            a1 = start_deg + (k+1)*step - gap_deg/2
+            a0 = start_deg + k * step + gap_deg / 2
+            a1 = start_deg + (k + 1) * step - gap_deg / 2
             col = colors[k % len(colors)]
-            sh = slide.shapes.add_shape(MSO_SHAPE.BLOCK_ARC, E(left),E(top),E(side),E(side))
-            self._set_blockarc(sh, a0, a1, inner_frac)
-            self._solid(sh, col)
-            shapes.append(sh)
+            shape = self._ring_segment(slide, cx, cy, r, r * inner_frac, a0, a1)
+            self._solid(shape, col)
+            shapes.append(shape)
             if icons:
-                ma = math.radians(start_deg + (k+0.5)*step)
-                ix, iy = cx+mid_r*math.cos(ma), cy+mid_r*math.sin(ma)
-                tint = self.primary if _is_light(col) else self.white
-                self._icon(slide, ix, iy, icon_size, icons[k % len(icons)], tint=tint)
+                angle = math.radians(start_deg + (k + 0.5) * step)
+                self.icon(slide, cx + mid_r * math.cos(angle), cy + mid_r * math.sin(angle),
+                          icon_size, icons[k % len(icons)], color=T.readable_on(col))
         return shapes
 
     @staticmethod
@@ -260,222 +233,271 @@ class GeoKit:
             raise ValueError("Arc needs positive segment width and 0 <= inner_frac < 1.")
 
     def _concentric(self, slide, cx, cy, r):
-        """中心同心三层：白 / 红描边 / 红实心。"""
+        """Hub: white disc, brand ring, brand core."""
         def oval(rad, fill, stroke=None):
-            o=slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx-rad),E(cy-rad),E(rad*2),E(rad*2))
-            o.shadow.inherit = False
-            if fill: o.fill.solid(); o.fill.fore_color.rgb=_rgb(fill)
-            else: o.fill.background()
-            if stroke: o.line.color.rgb=_rgb(stroke); o.line.width=Pt(1.5)
-            else: o.line.fill.background()
-            return o
+            shape = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(cx - rad), E(cy - rad), E(rad * 2), E(rad * 2))
+            strip_style(shape)
+            if fill:
+                shape.fill.solid()
+                shape.fill.fore_color.rgb = _rgb(fill)
+            else:
+                shape.fill.background()
+            if stroke:
+                shape.line.color.rgb = _rgb(stroke)
+                shape.line.width = Pt(STROKE["structure"])
+            else:
+                shape.line.fill.background()
+            return shape
         oval(r, self.white)
-        oval(r*0.84, None, stroke=self.primary)
-        oval(r*0.58, self.primary)
+        oval(r * 0.84, None, stroke=self.primary)
+        oval(r * 0.58, self.primary)
 
-    # ---------- 3. 垂直漏斗 (验证✅ s14) ----------
+    # ---------------------------------------------------------------- tapers
     def funnel(self, slide, cx, top_y, n=4, top_w=240, bot_w=70, height=300,
                band_gap=6, colors=None, stem=True):
-        """N 层 trapezoid 逐层收窄。freeform polygon。"""
-        colors = colors or [self.primary, "C0524F"]
-        def hw(y): return (top_w + (bot_w-top_w)*(y-top_y)/height)/2
-        bh=height/n
-        shapes=[]
+        """N trapezoid bands narrowing downward. Ordered, so the default is a
+        monotonic ramp rather than an alternation."""
+        colors = colors or ramp(n)
+        def half_width(y):
+            return (top_w + (bot_w - top_w) * (y - top_y) / height) / 2
+        band = height / n
+        shapes = []
         for i in range(n):
-            yt=top_y+i*bh; yb=yt+bh-band_gap
-            tw=hw(yt); bw=hw(yb)
-            sh=self._polygon(slide, [(cx-tw,yt),(cx+tw,yt),(cx+bw,yb),(cx-bw,yb)])
-            self._solid(sh, colors[i % len(colors)])
-            shapes.append(sh)
+            yt = top_y + i * band
+            yb = yt + band - band_gap
+            tw, bw = half_width(yt), half_width(yb)
+            shape = self._polygon(slide, [(cx - tw, yt), (cx + tw, yt), (cx + bw, yb), (cx - bw, yb)])
+            self._solid(shape, colors[i % len(colors)])
+            shapes.append(shape)
         if stem:
-            sy=top_y+height
-            st=slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, E(cx-bot_w/2),E(sy),E(bot_w),E(36))
-            self._solid(st, self.primary); shapes.append(st)
+            stem_shape = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE, E(cx - bot_w / 2), E(top_y + height), E(bot_w), E(36))
+            self._solid(stem_shape, self.primary)
+            shapes.append(stem_shape)
         return shapes
 
-    # ---------- 4. 倒金字塔 (s36) ----------
     def pyramid_inverted(self, slide, cx, top_y, n=3, top_w=300, height=240, gap=6, colors=None):
-        colors = colors or [self.primary, self.light]
-        bh=height/n
-        shapes=[]
+        colors = colors or ramp(n)
+        band = height / n
+        shapes = []
         for i in range(n):
-            yt=top_y+i*bh; yb=yt+bh-gap
-            tw=(top_w*(n-i)/n)/2; bw=(top_w*(n-i-1)/n)/2 if i<n-1 else top_w*0.06
-            sh=self._polygon(slide,[(cx-tw,yt),(cx+tw,yt),(cx+bw,yb),(cx-bw,yb)])
-            self._solid(sh, colors[i % len(colors)]); shapes.append(sh)
+            yt = top_y + i * band
+            yb = yt + band - gap
+            tw = (top_w * (n - i) / n) / 2
+            bw = (top_w * (n - i - 1) / n) / 2 if i < n - 1 else top_w * 0.06
+            shape = self._polygon(slide, [(cx - tw, yt), (cx + tw, yt), (cx + bw, yb), (cx - bw, yb)])
+            self._solid(shape, colors[i % len(colors)])
+            shapes.append(shape)
         return shapes
 
-    # ---------- 5. 堆叠圆柱 (s7) ----------
+    # ---------------------------------------------------------------- structures
     def cylinder_stack(self, slide, cx, top_y, n=3, w=300, body_h=90, gap=14, colors=None):
-        """每层 = rect 柱身 + 上下扁 ellipse 盖(比0.19)。"""
-        colors = colors or [self.primary, "8B1A1F", "C0524F"]
-        cap_h=w*0.19
-        shapes=[]
-        y=top_y
+        """Stacked cylinders. Flat layers read better on a page; this stays for
+        decks that already use the metaphor."""
+        colors = colors or ramp(n)
+        cap_h = w * 0.19
+        shapes = []
+        y = top_y
         for i in range(n):
-            col=colors[i % len(colors)]
-            body=slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, E(cx-w/2),E(y),E(w),E(body_h))
-            self._solid(body,col)
-            bot=slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx-w/2),E(y+body_h-cap_h/2),E(w),E(cap_h)); self._solid(bot,col)
-            top=slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx-w/2),E(y-cap_h/2),E(w),E(cap_h))
-            top.fill.solid(); top.fill.fore_color.rgb=_rgb(col)
-            top.line.color.rgb=_rgb(self.white); top.line.width=Pt(1)
-            shapes += [body,bot,top]
+            col = colors[i % len(colors)]
+            body = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, E(cx - w / 2), E(y), E(w), E(body_h))
+            self._solid(body, col)
+            bottom = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(cx - w / 2), E(y + body_h - cap_h / 2), E(w), E(cap_h))
+            self._solid(bottom, col)
+            top = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(cx - w / 2), E(y - cap_h / 2), E(w), E(cap_h))
+            self._flat(top, fill=col, line=self.white, weight="detail")
+            shapes += [body, bottom, top]
             y += body_h + gap
         return shapes
 
-    # ---------- 6. 中心辐射 hub (s46) ----------
-    def hub(self, slide, cx, cy, n_per_side=4, card_w=235, card_h=80,
-            margin=60, slide_w=1280, ring_outer=200, *, side_counts=None, row_span=None):
-        """Draw a central node and independent left/right groups. Return cards in input order."""
-        counts = side_counts if side_counts is not None else (n_per_side, n_per_side)
+    def hub(self, slide, cx, cy, card_w=235, card_h=80, margin=60, slide_w=1280,
+            ring_outer=200, *, side_counts=(4, 4), row_span=None):
+        """Central disc with independent left/right card columns. Returns cards in
+        input order."""
         span = ring_outer * 2 if row_span is None else row_span
         columns = []
-        for x, count in zip((margin, slide_w - margin - card_w), counts):
+        for x, count in zip((margin, slide_w - margin - card_w), side_counts):
             edge = x + card_w if x < cx else x
-            positions = [
-                cy + (i / (count - 1) - 0.5) * span if count > 1 else cy
-                for i in range(count)
-            ]
+            positions = [cy + (i / (count - 1) - 0.5) * span if count > 1 else cy
+                         for i in range(count)]
             for y in positions:
-                self.connect(slide, (cx, cy), (edge, y))
-            columns.append((x, positions))
+                self.connect(slide, (cx, cy), (edge, y), color=NEUTRAL[400])
+            columns.append((x, positions, edge))
 
         radius = ring_outer / 2
-        core = slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx-radius), E(cy-radius),
-                                      E(ring_outer), E(ring_outer))
+        core = slide.shapes.add_shape(
+            MSO_SHAPE.OVAL, E(cx - radius), E(cy - radius), E(ring_outer), E(ring_outer))
         self._solid(core, self.primary)
         shapes = []
-        for x, positions in columns:
+        for x, positions, edge in columns:
             for y in positions:
-                card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE,
-                                              E(x), E(y-card_h/2), E(card_w), E(card_h))
-                card.adjustments[0] = 0.10
-                self._solid(card, PALE)
+                card = slide.shapes.add_shape(
+                    MSO_SHAPE.ROUNDED_RECTANGLE, E(x), E(y - card_h / 2), E(card_w), E(card_h))
+                card.adjustments[0] = T.radius_adj(card_w, card_h, T.RADIUS["card"])
+                self._flat(card, fill=SURFACE["raised"])
+                self.port(slide, edge, y, NEUTRAL[400])
                 shapes.append(card)
         return shapes
 
-    # ---------- 7. 分层山峰 (s42) ----------
-    def mountain(self, slide, cx=640, base_y=680, width=1280, height=440, layers=2, colors=None):
-        colors = colors or [self.primary, "8B1A1F"]  # 红 + 深红内层(仿 grad accent2→accent1)
-        shapes=[]
+    def mountain(self, slide, left=100, right=1180, base_y=560, height=300,
+                 apex_x=None, layers=2, colors=None):
+        """A rising ridge: climbs to a late apex, then falls away.
+
+        A symmetric peak reads as "rose then declined", which is the wrong story
+        for a milestone timeline that keeps climbing.
+        """
+        colors = colors or [NEUTRAL[200], NEUTRAL[100]]
+        apex_x = apex_x if apex_x is not None else left + (right - left) * 0.80
+        shapes = []
         for i in range(layers):
-            w=width*(1-0.08*i); h=height*(1-0.06*i)
-            apex=(cx, base_y-h); l=(cx-w/2, base_y); r=(cx+w/2, base_y)
-            sh=self._polygon(slide,[apex,r,l]); self._solid(sh, colors[i%len(colors)])
-            shapes.append(sh)
+            inset = (right - left) * 0.04 * i
+            h = height * (1 - 0.14 * i)
+            ax = apex_x - (apex_x - left) * 0.10 * i
+            shape = self._polygon(slide, [
+                (left + inset, base_y),
+                (ax, base_y - h),
+                (right - inset, base_y),
+            ])
+            self._solid(shape, colors[i % len(colors)])
+            shapes.append(shape)
         return shapes
 
-    # ---------- 8. 对角阶梯 (s6) ----------
+    def mountain_slope_y(self, left, apex_x, base_y, height, x):
+        """y of the ridge's ascending edge at `x` — where a node must sit.
+
+        Deriving this from the outline is what keeps every node on the slope;
+        the previous fixed diagonal let the last node float clear of the shape.
+        """
+        span = apex_x - left
+        if span <= 0 or x > apex_x:
+            return base_y
+        return base_y - height * (x - left) / span
+
     def ladder(self, slide, x0=80, y0=560, n=5, x_step=234, y_step=-58, node_d=88,
-               colors=None, icons=None, icon_size=46):
-        """节点沿 −13.9° 上升线 (默认步距 234 / 降 58)。icons=每节点白图标。"""
+               colors=None, icons=None, icon_size=24, points=None):
+        """Nodes on a rising line. Pass `points` to place them explicitly (a
+        mountain's slope, a real time axis) instead of a fixed diagonal."""
+        points = points or [(x0 + i * x_step, y0 + i * y_step) for i in range(n)]
         colors = colors or [self.primary]
-        points = [(x0 + i * x_step, y0 + i * y_step) for i in range(n)]
         for start, end in zip(points, points[1:]):
-            self.connect(slide, start, end)
+            self.connect(slide, start, end, color=NEUTRAL[400])
         shapes = []
         for i, (x, y) in enumerate(points):
             col = colors[i % len(colors)]
-            node = slide.shapes.add_shape(MSO_SHAPE.OVAL, E(x-node_d/2), E(y-node_d/2),
-                                          E(node_d), E(node_d))
+            node = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(x - node_d / 2), E(y - node_d / 2), E(node_d), E(node_d))
             self._solid(node, col)
             shapes.append(node)
             if icons:
-                tint = self.primary if _is_light(col) else self.white
-                self.icon(slide, x, y, icon_size, icons[i % len(icons)], tint=tint)
+                self.icon(slide, x, y, icon_size, icons[i % len(icons)], color=T.readable_on(col))
         return shapes
 
-    def flow(self, slide, points, diameter=70):
-        """Draw a horizontal sequence with arrows between native nodes."""
+    def flow(self, slide, points, diameter=70, colors=None):
+        """Horizontal sequence: nodes joined by arrows. Nodes default to the
+        raised tone, because they sit on the page ground."""
         radius = diameter / 2
         for (x1, y1), (x2, y2) in zip(points, points[1:]):
-            self.connect(slide, (x1 + radius + 9, y1), (x2 - radius - 9, y2), arrow=True)
-        for x, y in points:
-            node = slide.shapes.add_shape(MSO_SHAPE.OVAL, E(x-radius), E(y-radius),
-                                          E(diameter), E(diameter))
-            self._solid(node, PALE)
+            self.connect(slide, (x1 + radius + 10, y1), (x2 - radius - 10, y2),
+                         color=NEUTRAL[400], arrow=True)
+        fills = colors or [SURFACE["raised"]] * len(points)
+        nodes = []
+        for i, (x, y) in enumerate(points):
+            node = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(x - radius), E(y - radius), E(diameter), E(diameter))
+            self._flat(node, fill=fills[i % len(fills)])
+            nodes.append(node)
+        return nodes
 
-    def stage_band(self, slide, x, y, width, height, count):
-        """Draw adjacent editable chevrons with a flat entry edge."""
-        tip, gap = 22, 7
+    def stage_band(self, slide, x, y, width, height, count, colors=None):
+        """Adjacent chevrons with a flat entry edge. Ordered, so the default is a
+        ramp: the eye reads the progression without a single label."""
+        tip, gap = 22, 8
         pitch = (width - tip + gap) / count
         middle = y + height / 2
+        colors = colors or ramp(count, BRAND[50], BRAND[200])
         shapes = []
         for i in range(count):
             left = x + i * pitch
             right = left + pitch - gap
-            points = [(left, y), (right, y), (right + tip, middle),
-                      (right, y + height), (left, y + height)]
+            points = [(left, y), (right, y), (right + tip, middle), (right, y + height), (left, y + height)]
             if i:
                 points.append((left + tip, middle))
             shape = self._polygon(slide, points)
-            self._solid(shape, PALE)
-            shape.line.color.rgb = _rgb("DDD6D6")
-            shape.line.width = Pt(0.7)
+            self._solid(shape, colors[i % len(colors)])
             shapes.append(shape)
         return shapes
 
+    # ---------------------------------------------------------------- routing
     def handoff(self, slide, source, target):
         """Join right/left ports through the corridor between adjacent steps."""
         start = (source.left + source.width, source.top + source.height // 2)
         end = (target.left, target.top + target.height // 2)
         start, end = tuple(v / PX for v in start), tuple(v / PX for v in end)
         if start[1] == end[1]:
-            first = last = self.connect(slide, start, end, arrow=True, color=DKGRY)
+            first = last = self.connect(slide, start, end, arrow=True, color=NEUTRAL[400])
         else:
             middle = (start[0] + end[0]) / 2
             a, b = (middle, start[1]), (middle, end[1])
             first = self.connect(slide, start, a, color=self.primary)
             self.connect(slide, a, b, color=self.primary)
-            last = self.connect(slide, b, end, arrow=True, color=self.primary)
+            last = self.connect(slide, b, end, color=self.primary, arrow=True)
         first.begin_connect(source, 3)
         last.end_connect(target, 1)
 
     def junction(self, slide, left, right, *, accent=False):
         """Join two groups of ports via a vertical rail in the gap."""
-        color = self.primary if accent else DKGRY
+        color = self.primary if accent else NEUTRAL[400]
+        weight = "emphasis" if accent else "structure"
         x1 = (left[0].left + left[0].width) / PX
         x2 = right[0].left / PX
         middle = (x1 + x2) / 2
         ys = [(node.top + node.height // 2) / PX for node in (*left, *right)]
         if min(ys) != max(ys):
-            self.connect(slide, (middle, min(ys)), (middle, max(ys)), color=color)
+            self.connect(slide, (middle, min(ys)), (middle, max(ys)), color=color, weight=weight)
         for node, y in zip(left, ys):
-            self.connect(slide, (x1, y), (middle, y), color=color).begin_connect(node, 3)
+            self.connect(slide, (x1, y), (middle, y), color=color, weight=weight).begin_connect(node, 3)
         for node, y in zip(right, ys[len(left):]):
-            self.connect(slide, (middle, y), (x2, y), color=color, arrow=True).end_connect(node, 1)
+            self.connect(slide, (middle, y), (x2, y), color=color, weight=weight,
+                         arrow=True).end_connect(node, 1)
 
     def topology(self, slide, inlet, left, right):
-        """Route control and data through separate corridors. Return native segments."""
+        """Route control and data through separate corridors. Returns segments in
+        draw order: control rail, then the data path."""
         segments = []
+
         def draw(start, end, **style):
             segments.append(self.connect(slide, start, end, **style))
+
         x, _, _, bottom = inlet
         bridge_y = (bottom + min(left[1], right[1])) / 2
-        draw((x, bottom), (x, bridge_y), dashed=True, color=DKGRY)
-        draw((left[0], bridge_y), (right[0], bridge_y), dashed=True, color=DKGRY)
+        draw((x, bottom), (x, bridge_y), dashed=True, color=NEUTRAL[400])
+        draw((left[0], bridge_y), (right[0], bridge_y), dashed=True, color=NEUTRAL[400])
         for cx, top, _, _ in (left, right):
-            draw((cx, bridge_y), (cx, top), dashed=True, color=DKGRY, arrow=True)
+            draw((cx, bridge_y), (cx, top), dashed=True, color=NEUTRAL[400], arrow=True)
         lx, lt, lw, lb = left
         rx, rt, rw, rb = right
         y = (max(lt, rt) + min(lb, rb)) / 2
-        draw((lx + lw/2, y), (rx - rw/2, y), color=self.primary, width=1.8, arrow=True)
+        draw((lx + lw / 2, y), (rx - rw / 2, y), color=self.primary, weight="emphasis", arrow=True)
         return segments
 
-    def venn_intersection(self, slide, left_x, right_x, cy, radius, *, outline="DDD6D6"):
-        """Return the left circle, right circle, and editable overlap shape."""
+    def venn_intersection(self, slide, left_x, right_x, cy, radius, *,
+                          outline=None, fill=None, overlap=None):
+        """Two overlapping discs plus an editable overlap shape."""
+        outline = outline or NEUTRAL[400]
+        fill = fill or SURFACE["accent"]
+        overlap = overlap or self.primary
         distance = right_x - left_x
         if not 0 < distance < 2 * radius:
             raise ValueError("The left and right circles must overlap without coinciding.")
         angle = math.acos(distance / (2 * radius))
         circles = []
         for cx in (left_x, right_x):
-            circle = slide.shapes.add_shape(MSO_SHAPE.OVAL, E(cx - radius), E(cy - radius),
-                                            E(2 * radius), E(2 * radius))
-            self._solid(circle, PALE)
-            circle.line.color.rgb = _rgb(outline)
-            circle.line.width = Pt(1)
+            circle = slide.shapes.add_shape(
+                MSO_SHAPE.OVAL, E(cx - radius), E(cy - radius), E(2 * radius), E(2 * radius))
+            self._flat(circle, fill=fill, line=outline, weight="detail")
             circles.append(circle)
 
         def arc(cx, middle):
@@ -485,18 +507,13 @@ class GeoKit:
 
         points = [*arc(left_x, 0), *list(arc(right_x, math.pi))[1:-1]]
         lens = self._polygon(slide, points)
-        self._solid(lens, self.primary)
+        self._solid(lens, overlap)
         return circles[0], circles[1], lens
 
-    def _polygon(self, slide, points):
-        """Draw an editable freeform polygon from px points."""
-        x, y = points[0]
-        builder = slide.shapes.build_freeform(E(x), E(y), scale=1.0)
-        builder.add_line_segments([(E(x), E(y)) for x, y in points[1:]], close=True)
-        return builder.convert_to_shape()
 
-
-# An explicit archetype takes precedence over text. Numeric phrases never imply a relation.
+# ---------------------------------------------------------------- routing table
+# An explicit archetype takes precedence over text. Numeric phrases never imply
+# a relation.
 ARCHETYPES = {
     "branch_tree": ((2, 5), ("总分树", "组织树", "层级树"), (), ()),
     "dimension_compare": ((2, 6), ("同维度对照", "同维度对比", "逐项对比"), (), ()),
@@ -552,6 +569,8 @@ RELATIONS = {
 }
 _CN_NUM = {"二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 
+import re  # noqa: E402  (kept next to its only use)
+
 
 def _guess_items(text):
     match = re.search(r"([二两三四五六七八九]|[0-9]+)\s*(?:大|个|步|阶段|层|项|环节|维度)", text)
@@ -567,7 +586,7 @@ def supports_item_count(archetype, items):
 
 
 def classify_geometry(text, items=None, *, archetype=None):
-    """Recognize a relation and require the component to support the item count."""
+    """Recognise a relation and require the component to support the item count."""
     text = (text or "").casefold()
     items = _guess_items(text) if items is None else items
     if archetype is not None and archetype not in ARCHETYPES:
@@ -602,7 +621,7 @@ def classify_geometry(text, items=None, *, archetype=None):
 
 
 def route_geometry(text, items=None, *, archetype=None, prefer_geokit=True):
-    """Select a GeoKit recipe. Keep the legacy keyword for existing GeoKit callers."""
+    """Select a GeoKit recipe."""
     if prefer_geokit is False:
         raise ValueError("自动套模板已移除，请指定 GeoKit 配方。")
     result = classify_geometry(text, items, archetype=archetype)
@@ -611,30 +630,18 @@ def route_geometry(text, items=None, *, archetype=None, prefer_geokit=True):
     key = result["key"]
     return {
         "mode": "geokit", "fn": key,
-        "archetype": key, "reason": result["reason"], "metaphor": result["metaphor"],
+        "archetype": key, "reason": result["reason"], "metaphor": RELATIONS[key],
         "icons_hint": result["icons_hint"],
     }
 
 
-# ---------- 自测 demo ----------
 if __name__ == "__main__":
-    from pptx import Presentation
-    # --- classify 测试 ---
-    tests=["新产品开发的六大核心策略，缺一不可形成闭环",
-           "营销漏斗：100%曝光→30%意向→10%成单，转化率逐级递减",
-           "以购买理由为核心，围绕中心辐射五大支撑要素",
-           "企业发展历程，奋进二十载，里程碑一路攀登",
-           "按年分阶段推进的产品路线图，逐年递进上升",
-           "今天天气不错"]
+    tests = ["新产品开发的六大核心策略，缺一不可形成闭环",
+             "营销漏斗：100%曝光→30%意向→10%成单，转化率逐级递减",
+             "以购买理由为核心，围绕中心辐射五大支撑要素",
+             "企业发展历程，奋进二十载，里程碑一路攀登",
+             "按年分阶段推进的产品路线图，逐年递进上升",
+             "今天天气不错"]
     for t in tests:
         print("CLASSIFY:", classify_geometry(t), "<=", t[:20])
-    # --- 带图标渲染验证 ---
-    ic = icon_list()
-    pick = [ic[i] for i in (5,40,80,120,160,200,240,280)] if len(ic)>=280 else ic[:8]
-    prs=Presentation(); prs.slide_width=E(1280); prs.slide_height=E(720)
-    kit=GeoKit(); blank=prs.slide_layouts[6]
-    s=prs.slides.add_slide(blank); kit.donut(s, 360,360,180,n=6, icons=pick)
-    s2=prs.slides.add_slide(blank); kit.sunburst(s2, 640,500,320,n=8, icons=pick)
-    s3=prs.slides.add_slide(blank); kit.ladder(s3, x0=160,y0=560,n=5, icons=pick)
-    out=os.path.join(tempfile.gettempdir(), "geokit_icons.pptx")
-    prs.save(out); print("saved", out)
+    print("ICONS:", len(ICONS), "keys")

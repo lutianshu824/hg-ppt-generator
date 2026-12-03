@@ -1,24 +1,56 @@
 #!/usr/bin/env python3
-"""Compose GeoKit components on a 1280 × 720 slide."""
+"""Compose GeoKit components into a 1280 × 720 page.
+
+Layout comes from `design_tokens`: a 12-column grid, a fixed content band, one
+chrome. Every archetype below is expressed in those terms, so a deck's left
+edge, content top and ground rule land in the same place on every page.
+
+What changed and why:
+  * cards are tonal steps, not outlined boxes — the old `#F7F2F2` fill on white
+    measured 1.11:1 and its `#DDD6D6` border 1.43:1, so the container layer was
+    invisible on a projector
+  * strokes use three weights instead of everything at 1.25pt
+  * segments use one tone (or a monotonic ramp where order is the message)
+    instead of a red/grey alternation that implied a ranking nobody wrote
+  * the content band ends on a ground rule with a footer, so the page has a
+    horizon instead of an unfinished bottom edge
+"""
 import math
 import os
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from pptx.dml.color import RGBColor
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.util import Pt
-from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 
+import design_tokens as T
+from design_tokens import (
+    BAND_BOTTOM, BAND_TOP, BRAND, CONTENT_BOTTOM, CONTENT_CX, CONTENT_CY, CONTENT_L,
+    CONTENT_R, CONTENT_TOP, CONTENT_W, E, NEUTRAL, RADIUS, SPACE, STROKE, SURFACE, TYPE,
+    col_x, span_w, vcenter,
+)
 import page_builder as PB
-from page_builder import CARDBG, E, GRAY, INK, P, RED, WHITE
-from ppt_geometry import ARCHETYPES, GeoKit, suggest_icon, supports_item_count
+from page_builder import P, chrome
+from ppt_geometry import ARCHETYPES, GeoKit, ramp, suggest_icon, supports_item_count, tones
 
-CENTER = PP_ALIGN.CENTER
+LEFT, CENTER, RIGHT = PP_ALIGN.LEFT, PP_ALIGN.CENTER, PP_ALIGN.RIGHT
 MID = MSO_ANCHOR.MIDDLE
-LINE = RGBColor.from_string("DDD6D6")
+
+INK = T.rgb(T.INK)
+BODY = T.rgb(T.BODY)
+MUTED = T.rgb(T.MUTED)
+FAINT = T.rgb(T.NEUTRAL[400])
+WHITE = T.rgb(T.WHITE)
+RED = T.rgb(T.RED)
+CARD = T.rgb(SURFACE["raised"])
+GROUND = T.rgb(SURFACE["ground"])
+INSET = T.rgb(SURFACE["inset"])
+ACCENT = T.rgb(SURFACE["accent"])
+
 SET_ARCHETYPES = {"set_intersection", "set_subset", "set_disjoint"}
 DEFAULT_COUNTS = {
     "donut": 6, "sunburst": 8, "funnel": 4, "hub": 4, "ladder": 5,
@@ -26,22 +58,35 @@ DEFAULT_COUNTS = {
 }
 
 
-def _text(p, x, y, width, height, text, size=15, *, color=INK, bold=True, align=PP_ALIGN.LEFT):
-    frame = p.tb(x, y, width, height, MID)
-    _write_text(p, frame, text, size, color=color, bold=bold, align=align)
+# ------------------------------------------------------------------ primitives
+def _write(p, frame, text, size, *, color=INK, bold=False, align=LEFT):
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    for line in text.split("\n"):
+        paragraph = p.runs(frame, [(line, size, bold, color)], align=align, space=T.LINE_SPACING)
+        for run in paragraph.runs:
+            run.font.name = T.FONT_LATIN
+            props = run._r.get_or_add_rPr()
+            east_asian = OxmlElement("a:ea")
+            east_asian.set("typeface", T.FONT_CJK)
+            props.insert(props.index(props.find(qn("a:latin"))) + 1, east_asian)
+
+
+def text(p, x, y, w, h, value, size="body", *, color=INK, bold=False, align=LEFT, anchor=MID):
+    frame = p.tb(x, y, w, h, anchor)
+    _write(p, frame, value, TYPE[size] if isinstance(size, str) else size,
+           color=color, bold=bold, align=align)
     return frame
 
 
-def _write_text(p, frame, text, size, *, color=INK, bold=True, align=PP_ALIGN.LEFT):
-    frame.auto_size = MSO_AUTO_SIZE.NONE
-    for line in text.split("\n"):
-        paragraph = p.runs(frame, [(line, size, bold, color)], align=align, space=1.25)
-        for run in paragraph.runs:
-            run.font.name = "Arial"
-            props = run._r.get_or_add_rPr()
-            east_asian = OxmlElement("a:ea")
-            east_asian.set("typeface", "Microsoft YaHei")
-            props.insert(props.index(props.find(qn("a:latin"))) + 1, east_asian)
+def card(p, x, y, w, h, tone="raised", radius=None):
+    """A tonal step up from the ground. No border: the step is the edge."""
+    return p.rect(x, y, w, h, fill=T.rgb(SURFACE[tone]), rounded=True,
+                  radius=RADIUS["card"] if radius is None else radius)
+
+
+def ground(p):
+    """The full-bleed content band every page shares."""
+    return p.rect(0, BAND_TOP, T.CANVAS_W, BAND_BOTTOM - BAND_TOP, fill=GROUND)
 
 
 def _items(spec, count):
@@ -56,192 +101,274 @@ def _items(spec, count):
     return items
 
 
-def _label(p, kit, item, x, y, w, h, *, compact=False):
+def _icon(kit, p, cx, cy, size, key, color=None):
+    """Draw an icon, or nothing. A missing key must not fall back to a
+    different glyph — a wrong icon reads as a claim."""
+    if not key:
+        return None
+    return kit.icon(p.s, cx, cy, size, key, color=color or T.RED)
+
+
+def _label(p, kit, item, x, y, w, h, *, compact=False, size="label"):
+    """Icon + label + optional detail, laid out on the spacing scale.
+
+    With a detail line the icon aligns to the *label* line, not the block's
+    centre — otherwise icon and text read as two unrelated objects.
+    """
     label, detail, icon = item
+    pad = SPACE["md"]
+    icon_cy = y + h / 2 if not (detail and compact) else y + h / 4
     if icon:
-        kit.icon(p.s, x + 16, y + h / 2, 25, icon, tint=kit.primary)
-        x += 40
-        w -= 40
+        _icon(kit, p, x + pad + 11, icon_cy, 22, icon)
+        x += pad + 22 + SPACE["sm"]
+        w -= pad + 22 + SPACE["sm"]
     if detail and not compact:
-        title_w = min(270, w * 0.47)
-        _text(p, x, y, title_w, h, label)
-        _text(p, x + title_w + 14, y, w - title_w - 14, h, detail, 13, color=GRAY, bold=False)
+        title_w = min(260, w * 0.46)
+        text(p, x, y, title_w, h, label, size, bold=True)
+        text(p, x + title_w + SPACE["md"], y, w - title_w - SPACE["md"], h,
+             detail, "detail", color=MUTED)
     elif detail:
-        _text(p, x, y + 5, w, h / 2, label, 14)
-        _text(p, x, y + h / 2 - 3, w, h / 2, detail, 11, color=GRAY, bold=False)
+        text(p, x, y + 4, w, h / 2 - 4, label, size, bold=True)
+        text(p, x, y + h / 2, w, h / 2 - 4, detail, "caption", color=MUTED)
     else:
-        _text(p, x, y, w, h, label, 14 if compact else 15)
+        text(p, x, y, w, h, label, size, bold=True)
+
+
+# ------------------------------------------------------------------ archetypes
+def _flow(p, kit, items):
+    count = len(items)
+    diameter = 88
+    pitch = min(196, (CONTENT_W - diameter) / max(1, count - 1))
+    left = CONTENT_CX - (count - 1) * pitch / 2
+    cy = CONTENT_CY - 37
+    points = [(left + i * pitch, cy) for i in range(count)]
+    kit.flow(p.s, points, diameter=diameter)
+    width = pitch - SPACE["md"]
+    for i, (item, (x, y)) in enumerate(zip(items, points), 1):
+        label, detail, icon = item
+        text(p, x - 30, y - diameter / 2 - 30, 60, 20, f"{i:02d}", "caption",
+             color=MUTED, bold=True, align=CENTER)
+        _icon(kit, p, x, y, 30, icon)
+        text(p, x - width / 2, y + diameter / 2 + SPACE["md"], width, 30, label,
+             "label", bold=True, align=CENTER)
+        if detail:
+            text(p, x - width / 2, y + diameter / 2 + 48, width, 56, detail,
+                 "detail", color=MUTED, align=CENTER)
+
+
+def _stage_band(p, kit, items, spec):
+    count = len(items)
+    height = 104
+    block_top = vcenter(306)
+    stages = kit.stage_band(p.s, CONTENT_L, block_top + 38, CONTENT_W, height, count,
+                            colors=ramp(count, T.WHITE, BRAND[200]))
+    for i, (stage, (label, detail, icon)) in enumerate(zip(stages, items), 1):
+        center = (stage.left + stage.width / 2) / T.PX
+        width = stage.width / T.PX - 56
+        date = spec.get(f"date_{i}", "")
+        milestone = spec.get(f"milestone_{i}", "")
+        if date:
+            text(p, center - width / 2, block_top, width, 28, date, "detail",
+                 color=MUTED, align=CENTER)
+        if icon:
+            _icon(kit, p, center, block_top + 38 + 34, 24, icon)
+        text(p, center - width / 2, block_top + 38 + (56 if icon else 30), width, 34,
+             label, "lead", bold=True, align=CENTER)
+        if detail:
+            text(p, center - width / 2, block_top + 38 + height + SPACE["lg"], width, 52,
+                 detail, "detail", color=MUTED, align=CENTER)
+        if milestone:
+            leader_top = block_top + 38 + height + (78 if detail else SPACE["lg"])
+            kit.connect(p.s, (center, leader_top), (center, leader_top + 40),
+                        color=T.RED, weight="detail")
+            kit.port(p.s, center, leader_top, T.RED, size=8)
+            text(p, center - width / 2, leader_top + 46, width, 40, milestone, "body",
+                 color=RED, bold=True, align=CENTER)
 
 
 def _topology(p, kit, items, link_label):
-    inlet = (640, 181, 288, 253)
-    left = (296, 362, 336, 510)
-    right = (984, 362, 336, 510)
+    inlet = (CONTENT_CX, 224, 320, 336)
+    left = (col_x(0) + span_w(4) / 2, 418, span_w(4), 574)
+    right = (col_x(8) + span_w(4) / 2, 418, span_w(4), 574)
     control, _, to_left, to_right, data = kit.topology(p.s, inlet, left, right)
     cards = []
     for i, (item, box) in enumerate(zip(items, (inlet, left, right))):
         label, detail, icon = item
         cx, top, width, bottom = box
-        card = p.rect(cx - width / 2, top, width, bottom - top,
-                      fill=CARDBG if i else WHITE, line=LINE, rounded=True)
-        card.adjustments[0] = 0.08
-        cards.append(card)
-        icon_x = cx - width / 2 + 42
-        if icon:
-            kit.icon(p.s, icon_x, (top + bottom) / 2, 30, icon, tint=kit.primary)
-        text_x = cx - width / 2 + (74 if icon else 24)
-        text_w = cx + width / 2 - 22 - text_x
+        x = cx - width / 2
+        node = card(p, x, top, width, bottom - top, tone="raised")
+        _icon(kit, p, x + 44, (top + bottom) / 2, 30, icon)
+        text_x = x + 78
+        text_w = width - 78 - SPACE["lg"]
         if detail:
-            tall = i > 0
-            _text(p, text_x, top + (22 if tall else 5), text_w, 50 if tall else 30, label, 21 if tall else 16)
-            _text(p, text_x, top + (70 if tall else 35), text_w, 34 if tall else 28,
-                  detail, 15 if tall else 11, color=GRAY, bold=False)
+            text(p, text_x, top + 26, text_w, 40, label, "lead", bold=True)
+            text(p, text_x, top + 66, text_w, 30, detail, "body", color=MUTED)
         else:
-            _text(p, text_x, top, text_w, bottom - top, label, 16)
+            text(p, text_x, top, text_w, bottom - top, label, "body", bold=True)
+        cards.append(node)
     control.begin_connect(cards[0], 2)
     to_left.end_connect(cards[1], 0)
     to_right.end_connect(cards[2], 0)
     data.begin_connect(cards[1], 3)
     data.end_connect(cards[2], 1)
+    kit.port(p.s, left[0] + left[2] / 2, (left[1] + left[3]) / 2, T.RED, size=9)
     if link_label:
-        _text(p, 484, 377, 312, 44, link_label, 17, color=RED, align=CENTER)
+        text(p, CONTENT_CX - 190, 452, 380, 32, link_label, "body", color=RED,
+             bold=True, align=CENTER)
 
 
 def _path_compare(p, kit, items, spec):
     stage_count = len(items) // 2
-    pitch = min(150, 240 / (stage_count - 1))
-    centers = [366 + i * pitch for i in range(stage_count)]
-    card_h = 68 if stage_count < 4 else 56
-    p.rect(639.5, 170, 1, 476, fill=LINE)
-    for lane, left in enumerate((86, 674), 1):
-        center = left + 260
+    panel_w = span_w(6)
+    panels = (col_x(0), col_x(6))
+    pitch = min(152, 232 / max(1, stage_count - 1))
+    centers = [404 + i * pitch for i in range(stage_count)]
+    card_h = 70 if stage_count < 4 else 58
+    p.line(CONTENT_CX, 196, CONTENT_CX, 600, color=T.rgb(NEUTRAL[200]), weight="detail")
+    for lane, left in enumerate(panels, 1):
+        center = left + panel_w / 2
         title = spec[f"lane_{lane}"]
         entry = spec.get(f"entry_{lane}", "")
         container = spec.get(f"container_{lane}", "")
-        _text(p, left + 10, 153, 500, 49, title, 22)
+        text(p, left, 196, panel_w, 40, title, "lead", bold=True)
+        p.line(left, 240, left + panel_w, 240, color=T.rgb(NEUTRAL[200]), weight="detail")
 
         entry_card = None
         if entry:
-            entry_card = p.rect(center - 125, 218, 250, 54, fill=WHITE, line=LINE, rounded=True)
-            entry_card.adjustments[0] = 0.09
-            _label(p, kit, (entry, "", suggest_icon(entry)), center - 105, 218, 210, 54, compact=True)
+            entry_card = card(p, center - 120, 258, 240, 52, tone="raised")
+            _label(p, kit, (entry, "", suggest_icon(entry)), center - 120, 258, 240, 52,
+                   compact=True, size="body")
         if container:
-            bottom = centers[-1] + card_h / 2 + 18
-            p.rect(left + 6, 291, 508, bottom - 291, fill=CARDBG,
-                   line=LINE, rounded=True).adjustments[0] = 0.05
-            _text(p, left + 22, 294, 228, 33, container, 12, color=GRAY)
+            bottom = centers[-1] + card_h / 2 + SPACE["lg"]
+            card(p, left, 328, panel_w, bottom - 328, tone="inset")
+            text(p, left + SPACE["lg"], 336, panel_w - 32, 26, container, "caption", color=BODY)
 
         cards = []
         start = (lane - 1) * stage_count
         for item, y in zip(items[start:start + stage_count], centers):
-            card = p.rect(center - 189, y - card_h / 2, 378, card_h,
-                          fill=WHITE, line=LINE, rounded=True)
-            card.adjustments[0] = 0.10
-            _label(p, kit, item, center - 173, y - card_h / 2, 346, card_h, compact=True)
-            cards.append(card)
+            node = card(p, center - 190, y - card_h / 2, 380, card_h, tone="raised")
+            _label(p, kit, item, center - 190 + SPACE["md"], y - card_h / 2,
+                   380 - 2 * SPACE["md"], card_h, compact=True, size="body")
+            cards.append(node)
 
         if entry_card is not None:
-            link = kit.connect(p.s, (center, 272), (center, centers[0] - card_h / 2),
-                               dashed=True, color="727272", arrow=True)
+            link = kit.connect(p.s, (center, 310), (center, centers[0] - card_h / 2),
+                               dashed=True, color=NEUTRAL[400], arrow=True)
             link.begin_connect(entry_card, 2)
             link.end_connect(cards[0], 0)
         for i, (source, target) in enumerate(zip(cards, cards[1:]), 1):
             label = spec.get(f"link_{lane}_{i}", "")
-            accent = bool(label and not container)
-            color = kit.primary if accent else "727272"
+            accent = bool(label)
             top = centers[i - 1] + card_h / 2
             bottom = centers[i] - card_h / 2
-            link = kit.connect(p.s, (center, top), (center, bottom), color=color,
-                               width=1.8 if accent else 1.2, arrow=True)
+            link = kit.connect(p.s, (center, top), (center, bottom),
+                               color=T.RED if accent else NEUTRAL[400],
+                               weight="emphasis" if accent else "structure", arrow=True)
             link.begin_connect(source, 2)
             link.end_connect(target, 0)
             if label:
-                height = min(42, bottom - top)
-                y = (top + bottom - height) / 2
-                _text(p, center + 16, y, 235, height, label, 11 if stage_count == 4 else 13,
-                      color=RED if accent else GRAY, bold=accent)
+                height = min(40, bottom - top)
+                text(p, center + SPACE["lg"], (top + bottom - height) / 2, 240, height,
+                     label, "caption", color=RED if accent else MUTED, bold=accent)
 
 
 def _swimlane(p, kit, items, lanes, step_lanes):
-    row_h = min(132, 400 / len(lanes))
-    top = 373 - len(lanes) * row_h / 2
+    top, height = 196, 400
+    label_w = span_w(2)
+    row_h = height / len(lanes)
     for i, lane in enumerate(lanes):
         y = top + i * row_h
-        p.rect(72, y, 1136, row_h, fill=CARDBG if i % 2 == 0 else WHITE, line=LINE, lw=0.6)
-        _text(p, 91, y, 124, row_h, lane, 16)
-    p.rect(226, top, 1, row_h * len(lanes), fill=LINE)
+        if i % 2 == 0:
+            p.rect(CONTENT_L, y, CONTENT_W, row_h, fill=CARD)
+        p.rect(CONTENT_L, y, label_w, row_h, fill=ACCENT)
+        text(p, CONTENT_L + SPACE["lg"], y, label_w - SPACE["xl"], row_h, lane, "label", bold=True)
+    p.line(CONTENT_L + label_w, top, CONTENT_L + label_w, top + height,
+           color=T.rgb(NEUTRAL[200]), weight="detail")
 
-    pitch = 950 / len(items)
-    width = min(200, pitch - 36)
+    track_l = CONTENT_L + label_w + SPACE["lg"]
+    track_w = CONTENT_R - track_l
+    pitch = track_w / len(items)
+    width = min(208, pitch - SPACE["xl"])
     cards = []
     for i, ((label, detail, icon), lane) in enumerate(zip(items, step_lanes)):
-        x = 239 + pitch * (i + 0.5)
+        x = track_l + pitch * (i + 0.5)
         y = top + row_h * (lane - 0.5)
-        card = p.rect(x - width / 2, y - 50, width, 100, fill=WHITE, line=LINE, rounded=True)
-        card.adjustments[0] = 0.09
-        cards.append(card)
+        # A card is one step from the lane it sits on: white lane -> ground-tone
+        # card, ground lane -> white card.
+        node = card(p, x - width / 2, y - 46, width, 92,
+                    tone="on_page" if (lane - 1) % 2 == 0 else "raised")
+        cards.append(node)
         if icon:
-            kit.icon(p.s, x, y - 26, 23, icon, tint=kit.primary)
-        title_top = y - 12 if icon else y - 32
-        title_h = 34 if detail or icon else 64
-        _text(p, x - width / 2 + 8, title_top, width - 16, title_h, label, 13, align=CENTER)
+            _icon(kit, p, x, y - 22, 22, icon)
+        text(p, x - width / 2 + SPACE["sm"], y - (6 if icon else 26), width - SPACE["lg"], 32,
+             label, "body", bold=True, align=CENTER)
         if detail:
-            _text(p, x - width / 2 + 7, y + 20, width - 14, 27, detail,
-                  10, color=GRAY, bold=False, align=CENTER)
+            text(p, x - width / 2 + SPACE["sm"], y + 22, width - SPACE["lg"], 24,
+                 detail, "caption", color=MUTED, align=CENTER)
     for source, target in zip(cards, cards[1:]):
         kit.handoff(p.s, source, target)
 
 
 def _merge_split(p, kit, items, input_count, spec):
     sides = (items[:input_count], items[input_count:])
+    col_w = span_w(3)
     columns = []
-    for x, entries, title in zip((80, 924), sides,
+    for x, entries, title in zip((col_x(0), col_x(9)), sides,
                                  (spec.get("input_title", "入口"), spec.get("output_title", "去向"))):
-        _text(p, x, 169, 276, 38, title, 16)
+        text(p, x, 196, col_w, 32, title, "label", bold=True)
+        p.line(x, 232, x + col_w, 232, color=T.rgb(NEUTRAL[400]), weight="structure")
         cards = []
         for i, item in enumerate(entries):
-            y = 392 + (i - (len(entries) - 1) / 2) * 98
-            card = p.rect(x, y - 32, 276, 64, fill=WHITE, line=LINE, rounded=True)
-            card.adjustments[0] = 0.09
-            _label(p, kit, item, x + 16, y - 32, 244, 64, compact=True)
-            cards.append(card)
+            y = CONTENT_CY + (i - (len(entries) - 1) / 2) * 96
+            node = card(p, x, y - 34, col_w, 68, tone="raised")
+            _label(p, kit, item, x + SPACE["md"], y - 34, col_w - 2 * SPACE["md"], 68, compact=True)
+            cards.append(node)
         columns.append(cards)
-    middle = p.rect(510, 336, 260, 112, fill=CARDBG, line=RED, lw=1.2, rounded=True)
-    middle.adjustments[0] = 0.08
-    center = spec["center"]
-    _label(p, kit, (center, spec.get("center_detail", ""), suggest_icon(center)),
-           536, 336, 208, 112, compact=True)
+    middle = card(p, CONTENT_CX - col_w / 2, CONTENT_CY - 60, col_w, 120, tone="raised")
+    p.line(CONTENT_CX - col_w / 2, CONTENT_CY - 60, CONTENT_CX + col_w / 2, CONTENT_CY - 60,
+           color=T.RED, weight="emphasis")
+    _label(p, kit, (spec["center"], spec.get("center_detail", ""), suggest_icon(spec["center"])),
+           CONTENT_CX - col_w / 2 + SPACE["md"], CONTENT_CY - 60, col_w - 2 * SPACE["md"], 120,
+           compact=True, size="label")
     kit.junction(p.s, columns[0], [middle])
     kit.junction(p.s, [middle], columns[1], accent=True)
 
 
 def _branch_tree(p, kit, items, center):
-    root = p.rect(470, 195, 340, 70, fill=RED)
-    _text(p, 488, 195, 304, 70, center, 19, color=WHITE, align=CENTER)
-    pitch = min(320, 1120 / len(items))
-    first = 640 - pitch * (len(items) - 1) / 2
-    last = 1280 - first
-    kit.connect(p.s, (640, 265), (640, 311)).begin_connect(root, 2)
-    kit.connect(p.s, (first, 311), (last, 311))
-
-    for index, (label, detail, icon) in enumerate(items):
+    root_w, root_h = 340, 72
+    root = p.rect(CONTENT_CX - root_w / 2, 282, root_w, root_h, fill=RED, rounded=True)
+    text(p, CONTENT_CX - root_w / 2, 282, root_w, root_h, center, "lead",
+         color=WHITE, bold=True, align=CENTER)
+    rail_y = 386
+    pitch = min(320, CONTENT_W / len(items))
+    first = CONTENT_CX - pitch * (len(items) - 1) / 2
+    last = CONTENT_CX + pitch * (len(items) - 1) / 2
+    kit.connect(p.s, (CONTENT_CX, 354), (CONTENT_CX, rail_y)).begin_connect(root, 2)
+    kit.connect(p.s, (first, rail_y), (last, rail_y), color=T.rgb(NEUTRAL[400]))
+    for index, item in enumerate(items):
+        label, detail, icon = item
         cx = first + index * pitch
-        width = pitch - 22
+        width = pitch - SPACE["xl"]
         x = cx - width / 2
-        node = p.rect(x, 352, width, 70, fill=CARDBG, line=LINE)
-        kit.connect(p.s, (cx, 311), (cx, 352)).end_connect(node, 0)
-        _label(p, kit, (label, "", icon), x + 14, 352, width - 28, 70)
+        node = card(p, x, 422, width, 112, tone="raised")
+        kit.connect(p.s, (cx, rail_y), (cx, 422), color=T.rgb(NEUTRAL[400])).end_connect(node, 0)
+        kit.port(p.s, cx, 422, T.rgb(NEUTRAL[400]))
+        _icon(kit, p, cx, 458, 24, icon)
+        text(p, x + SPACE["md"], 478, width - 2 * SPACE["md"], 28, label, "label",
+             bold=True, align=CENTER)
         if detail:
-            _text(p, x + 12, 437, width - 24, 100, detail, 13, color=GRAY, bold=False, align=CENTER)
+            text(p, x + SPACE["md"], 506, width - 2 * SPACE["md"], 24, detail, "caption",
+                 color=MUTED, align=CENTER)
 
 
 def _dimension_compare(p, items, left_title, right_title):
-    header_h, row_h = 52, 66
+    header_h, row_h = 56, 64
     height = header_h + len(items) * row_h
-    table = p.s.shapes.add_table(len(items) + 1, 3, E(100), E(400 - height / 2),
-                                 E(1080), E(height)).table
+    top = vcenter(height)
+    table = p.s.shapes.add_table(len(items) + 1, 3, E(CONTENT_L), E(top),
+                                 E(CONTENT_W), E(height)).table
     table.first_row = table.first_col = table.horz_banding = False
-    for column, width in zip(table.columns, (244, 418, 418)):
+    for column, width in zip(table.columns, (span_w(3), span_w(4) + 8, span_w(4) + 8)):
         column.width = E(width)
     rows = [("维度", left_title, right_title)]
     rows.extend((item["label"], item["left"], item["right"]) for item in items)
@@ -251,236 +378,249 @@ def _dimension_compare(p, items, left_title, right_title):
         for col_index, value in enumerate(values):
             cell = table.cell(row_index, col_index)
             cell.vertical_anchor = MID
-            cell.margin_left = cell.margin_right = E(20)
-            cell.margin_top = cell.margin_bottom = E(5)
+            cell.margin_left = cell.margin_right = E(SPACE["lg"])
+            cell.margin_top = cell.margin_bottom = E(SPACE["xs"])
             cell.fill.solid()
             if header:
                 cell.fill.fore_color.rgb = RED
             elif col_index == 0:
-                cell.fill.fore_color.rgb = CARDBG
+                cell.fill.fore_color.rgb = ACCENT
             else:
-                cell.fill.fore_color.rgb = PB.BOXBG if row_index % 2 == 0 else WHITE
+                cell.fill.fore_color.rgb = WHITE if row_index % 2 else GROUND
             frame = cell.text_frame
             frame.word_wrap = True
-            _write_text(p, frame, value, 16 if header else 14,
-                        color=WHITE if header else INK, bold=header or col_index == 0)
-
-
-def _flow(p, kit, items):
-    count = len(items)
-    pitch = min(198, 1040 / count)
-    left = 640 - (count - 1) * pitch / 2
-    points = [(left + i * pitch, 338) for i in range(count)]
-    kit.flow(p.s, points)
-    for i, ((label, detail, icon), (x, y)) in enumerate(zip(items, points), 1):
-        if icon:
-            kit.icon(p.s, x, y, 32, icon, tint=kit.primary)
-        else:
-            _text(p, x - 32, y - 30, 64, 60, str(i), 19, color=RED, align=CENTER)
-        width = pitch - 14
-        _text(p, x - width / 2, y + 51, width, 65, label, 15, align=CENTER)
-        if detail:
-            _text(p, x - width / 2, y + 119, width, 77, detail, 12, color=GRAY, bold=False, align=CENTER)
-
-
-def _stage_band(p, kit, items, spec):
-    stages = kit.stage_band(p.s, 72, 246, 1136, 116, len(items))
-    for i, (stage, (label, detail, icon)) in enumerate(zip(stages, items), 1):
-        center = (stage.left + stage.width / 2) / 9525
-        width = stage.width / 9525 - 45
-        date = spec.get(f"date_{i}", "")
-        milestone = spec.get(f"milestone_{i}", "")
-        if date:
-            _text(p, center - width / 2, 188, width, 37, date, 13, color=GRAY, align=CENTER)
-        if icon:
-            kit.icon(p.s, center, 279, 27, icon, tint=kit.primary)
-        _text(p, center - width / 2, 298 if icon else 259, width, 50 if icon else 90,
-              label, 18, align=CENTER)
-        if detail:
-            _text(p, center - width / 2, 380, width, 61, detail, 12, color=GRAY, bold=False, align=CENTER)
-        if milestone:
-            leader_top = 462 if detail else 365
-            kit.connect(p.s, (center, leader_top), (center, 490), color=kit.primary)
-            p.rect(center - 4, leader_top - 8, 8, 8, fill=RED, oval=True)
-            _text(p, center - width / 2, 498, width, 67, milestone, 13, color=RED, align=CENTER)
+            _write(p, frame, value, TYPE["body"],
+                   color=WHITE if header else INK, bold=header or col_index == 0)
+    p.line(CONTENT_L, top + height, CONTENT_R, top + height,
+           color=T.rgb(NEUTRAL[400]), weight="structure")
 
 
 def _stack(p, kit, items, colors, focus=None):
     count = len(items)
-    x, width = 188, 904
-    height, gap = 69, 10
-    top = 373 - (count * height + (count - 1) * gap) / 2
+    height, gap = 76, SPACE["md"]
+    top = vcenter(count * height + (count - 1) * gap)
     for i, item in enumerate(items):
         y = top + i * (height + gap)
-        fill = RGBColor.from_string(colors[i % len(colors)].lstrip("#")) if colors else CARDBG
         active = (i + 1) == focus
-        p.rect(x, y, width, height, fill=fill, line=RED if active else None,
-               rounded=True).adjustments[0] = 0.07
-        _label(p, kit, item, x + 24, y, width - 48, height)
+        card(p, CONTENT_L, y, CONTENT_W, height, tone="accent" if active else "raised")
+        if active:
+            p.rect(CONTENT_L, y, 6, height, fill=RED)
+        _icon(kit, p, CONTENT_L + 46, y + height / 2, 26, item[2])
+        text(p, CONTENT_L + 84, y, 280, height, item[0], "label", bold=True)
+        text(p, CONTENT_L + 380, y, CONTENT_W - 380 - SPACE["xl"], height, item[1],
+             "body", color=MUTED)
 
 
-def _arc(p, kit, items, arch, colors, center):
+def _arc(p, kit, items, arch, colors, center, focus=None):
     count = len(items)
     icons = [icon for _, _, icon in items]
     if arch == "donut":
-        cx, cy, radius = 640, 373, 168
-        kit.donut(p.s, cx, cy, radius, n=count, colors=colors,
-                  icons=icons, icon_size=32, hub=bool(center))
-        start, sweep, label_r = -90, 360, radius + 73
+        cx, cy, radius = CONTENT_CX, CONTENT_CY, 172
+        kit.donut(p.s, cx, cy, radius, n=count, colors=colors, icons=icons,
+                  icon_size=26, hub=bool(center), focus=focus)
+        start, sweep, label_r = -90, 360, radius + 74
         if center:
-            _text(p, cx - 48, cy - 29, 96, 58, center, 12, color=WHITE, align=CENTER)
+            text(p, cx - 56, cy - 26, 112, 52, center, "body", color=WHITE, bold=True, align=CENTER)
     else:
-        cx, cy, radius = 640, 487, 222
-        kit.sunburst(p.s, cx, cy, radius, n=count, colors=colors, icons=icons, icon_size=29)
-        start, sweep, label_r = 180, 180, radius + 69
+        cx, cy, radius = CONTENT_CX, 556, 268
+        kit.sunburst(p.s, cx, cy, radius, n=count, colors=colors, icons=icons,
+                     icon_size=26, focus=focus)
+        start, sweep, label_r = 180, 180, radius + 72
+        p.line(cx - radius, cy, cx + radius, cy, color=T.rgb(NEUTRAL[400]), weight="structure")
     for i, (label, detail, _) in enumerate(items):
         angle = math.radians(start + (i + 0.5) * sweep / count)
         x, y = cx + label_r * math.cos(angle), cy + label_r * math.sin(angle)
-        _text(p, x - 63, y - 33, 126, 66, label, 12, align=CENTER)
+        # A tick from the segment's outer edge to the label, so the label is
+        # attached to its segment rather than floating near it.
+        kit.connect(p.s, (cx + (radius + 6) * math.cos(angle), cy + (radius + 6) * math.sin(angle)),
+                    (cx + (label_r - 44) * math.cos(angle), cy + (label_r - 44) * math.sin(angle)),
+                    color=T.rgb(NEUTRAL[400]), weight="detail")
+        text(p, x - 72, y - 26, 144, 28, label, "body", bold=True, align=CENTER)
         if detail:
-            _text(p, x - 63, y + 30, 126, 36, detail, 10, color=GRAY, bold=False, align=CENTER)
+            text(p, x - 72, y + 2, 144, 26, detail, "caption", color=MUTED, align=CENTER)
 
 
 def _taper(p, kit, items, arch, colors):
     count = len(items)
-    height, top, cx = 360, 193, 424
+    height = 344
+    top = vcenter(height)
+    cx = col_x(1) + span_w(3) / 2
     if arch == "funnel":
-        kit.funnel(p.s, cx, top, n=count, top_w=354, bot_w=95, height=height,
-                   stem=False, colors=colors or [kit.primary, kit.light])
+        kit.funnel(p.s, cx, top, n=count, top_w=span_w(4), bot_w=110, height=height,
+                   stem=False, colors=colors)
     else:
-        kit.pyramid_inverted(p.s, cx, top, n=count, top_w=354, height=height, colors=colors)
-    band = height / count
+        kit.pyramid_inverted(p.s, cx, top, n=count, top_w=span_w(4), height=height, colors=colors)
+    band_h = height / count
+    text_x = col_x(6)
     for i, item in enumerate(items):
-        _label(p, kit, item, 652, top + i * band, 430, band - 6, compact=True)
+        y = top + i * band_h
+        mid = y + band_h / 2
+        # The band's own right edge at this height, not a fixed x.
+        if arch == "funnel":
+            edge = cx + (span_w(4) + (110 - span_w(4)) * (mid - top) / height) / 2
+        else:
+            edge = cx + span_w(4) * (count - (mid - top) / band_h) / count / 2
+        kit.connect(p.s, (edge + SPACE["sm"], mid), (text_x - SPACE["md"], mid),
+                    color=T.rgb(NEUTRAL[300]), weight="detail")
+        kit.port(p.s, text_x - SPACE["md"], y + band_h / 2, T.rgb(NEUTRAL[300]))
+        _label(p, kit, item, text_x, y, CONTENT_R - text_x, band_h - SPACE["sm"], compact=True)
 
 
 def _hub(p, kit, items, center):
+    card_w, card_h = span_w(3), 76
     left = (len(items) + 1) // 2
-    cards = kit.hub(p.s, 640, 370, card_w=286, card_h=68, margin=107,
-                    ring_outer=142 if center else 16,
+    cards = kit.hub(p.s, CONTENT_CX, CONTENT_CY, card_w=card_w, card_h=card_h,
+                    margin=CONTENT_L, slide_w=T.CANVAS_W,
+                    ring_outer=148 if center else 16,
                     side_counts=(left, len(items) - left), row_span=320)
     if center:
-        _text(p, 582, 330, 116, 80, center, 14, color=WHITE, align=CENTER)
-    for item, card in zip(items, cards):
-        _label(p, kit, item, card.left / 9525 + 15, card.top / 9525, 256, 68, compact=True)
+        text(p, CONTENT_CX - 62, CONTENT_CY - 34, 124, 68, center, "body",
+             color=WHITE, bold=True, align=CENTER)
+    for item, node in zip(items, cards):
+        _label(p, kit, item, node.left / T.PX + SPACE["md"], node.top / T.PX,
+               card_w - 2 * SPACE["md"], card_h, compact=True)
 
 
 def _ladder(p, kit, items, colors):
+    """Rising node row over a ticked axis, labels on one baseline below it.
+
+    The previous version put each label directly under its node, so the lowest
+    node's label fell off the content band and the axis cut through the nodes.
+    """
     n = len(items)
-    pitch = min(205, 1040 / n)
-    start = 640 - (n - 1) * pitch / 2
-    step_y = -43
-    y = 390 - step_y * (n - 1) / 2
-    kit.ladder(p.s, x0=start, y0=y, n=n, x_step=pitch, y_step=step_y, node_d=60,
-               icons=[icon for _, _, icon in items], icon_size=29, colors=colors)
+    pitch = min(208, (CONTENT_W - 120) / max(1, n - 1))
+    start = CONTENT_CX - (n - 1) * pitch / 2
+    axis_y = 540
+    step_y = -56
+    y0 = axis_y - 70
+    points = [(start + i * pitch, y0 + i * step_y) for i in range(n)]
+    kit.ladder(p.s, n=n, node_d=64, icons=[icon for _, _, icon in items],
+               icon_size=26, colors=colors, points=points)
+    p.line(CONTENT_L, axis_y, CONTENT_R, axis_y, color=T.rgb(NEUTRAL[400]), weight="structure")
     for i, (label, detail, _) in enumerate(items):
-        x, node_y = start + i * pitch, y + i * step_y
-        width = pitch - 12
-        _text(p, x - width / 2, node_y + 39, width, 59, label, 13, align=CENTER)
+        x = points[i][0]
+        p.line(x, axis_y, x, axis_y + 10, color=T.rgb(NEUTRAL[300]), weight="detail")
+        width = pitch - SPACE["md"]
+        text(p, x - width / 2, axis_y + 18, width, 30, label, "body", bold=True, align=CENTER)
         if detail:
-            _text(p, x - width / 2, node_y + 100, width, 47, detail, 10, color=GRAY, bold=False, align=CENTER)
+            text(p, x - width / 2, axis_y + 50, width, 26, detail, "caption",
+                 color=MUTED, align=CENTER)
 
 
 def _mountain(p, kit, items, colors):
+    """A rising ridge, not a symmetric peak.
+
+    The symmetric peak put the last node past the summit on the way down, which
+    says the story declines. A ridge that climbs to a late apex keeps every node
+    on the ascending edge.
+    """
     n = len(items)
-    pitch = 1036 / n
-    kit.mountain(p.s, cx=640, base_y=492, width=1080, height=230, layers=1, colors=[kit.light])
-    kit.ladder(p.s, x0=122 + pitch / 2, y0=462, n=n, x_step=pitch, y_step=-23, node_d=48,
-               icons=[icon for _, _, icon in items], icon_size=24, colors=colors)
+    base_y, width, height = 560, CONTENT_W, 300
+    apex_x = CONTENT_L + width * 0.80
+    kit.mountain(p.s, left=CONTENT_L, right=CONTENT_R, base_y=base_y, height=height,
+                 apex_x=apex_x, layers=2, colors=[T.rgb(NEUTRAL[200]), T.rgb(NEUTRAL[100])])
+    span = apex_x - CONTENT_L
+    points = []
+    for i in range(n):
+        x = CONTENT_L + span * (i + 0.5) / n
+        points.append((x, kit.mountain_slope_y(CONTENT_L, apex_x, base_y, height, x)))
+    kit.ladder(p.s, n=n, node_d=56, icons=[icon for _, _, icon in items],
+               icon_size=24, colors=colors, points=points)
+    pitch = span / n
     for i, (label, detail, _) in enumerate(items):
-        x = 122 + (i + 0.5) * pitch
-        _text(p, x - pitch / 2 + 5, 506, pitch - 10, 60, label, 12, align=CENTER)
+        x = points[i][0]
+        text(p, x - pitch / 2 + SPACE["xs"], base_y + SPACE["md"], pitch - SPACE["sm"], 30,
+             label, "body", bold=True, align=CENTER)
         if detail:
-            _text(p, x - pitch / 2 + 5, 569, pitch - 10, 54, detail, 10, color=GRAY, bold=False, align=CENTER)
+            text(p, x - pitch / 2 + SPACE["xs"], base_y + 42, pitch - SPACE["sm"], 26,
+                 detail, "caption", color=MUTED, align=CENTER)
 
 
 def _set_intersection(p, kit, items, set_names, *, universe="", outside_details=False):
     if universe:
-        container = p.rect(72, 112, 1136, 552, line=LINE, lw=1)
+        container = p.rect(CONTENT_L, 176, CONTENT_W, 428, line=T.rgb(NEUTRAL[400]),
+                           lw=STROKE["structure"], rounded=True)
         container.name = "Universe boundary"
-        _text(p, 96, 120, 1088, 36, universe, 15, color=GRAY)
+        text(p, CONTENT_L + SPACE["xl"], 190, CONTENT_W - 48, 30, universe, "body", color=MUTED)
     if outside_details:
-        left_x, right_x, cy, radius = 542, 738, 410, 176
-        headings = (465, 815)
-        label_centers = (474, 806)
+        left_x, right_x, cy, radius = 520, 760, 404, 176
+        headings, label_centers = (440, 840), (452, 828)
     else:
-        left_x, right_x, cy, radius = 493, 787, 405, 224
-        headings = (427, 853)
-        label_centers = (408, 872)
+        left_x, right_x, cy, radius = 520, 760, 412, 208
+        headings, label_centers = (448, 832), (428, 852)
 
     left_circle, right_circle, lens = kit.venn_intersection(p.s, left_x, right_x, cy, radius)
     lens.name = "Set intersection"
     for cx, name in zip(headings, set_names):
-        _text(p, cx - 147, 164 if universe else 141, 294, 39, name, 18, align=CENTER)
+        text(p, cx - 140, 184 if universe else 176, 280, 36, name, "lead", bold=True, align=CENTER)
 
     left, common, right = items
     for i, (cx, (label, detail, icon)) in enumerate(zip(label_centers, (left, right))):
-        if icon:
-            kit.icon(p.s, cx, 354, 30, icon, tint=kit.primary)
-        label_width = 156 if outside_details else 232
-        label_y = cy - 32 if icon or not outside_details else cy - 25
-        _text(p, cx - label_width / 2, label_y, label_width, 51, label,
-              16 if outside_details else 18, align=CENTER)
+        _icon(kit, p, cx, 344, 28, icon)
+        label_width = 168 if outside_details else 240
+        text(p, cx - label_width / 2, 372, label_width, 34, label, "label", bold=True, align=CENTER)
         if detail:
             if outside_details:
-                x = 104 if i == 0 else 943
-                start, end = (337, left_x - radius) if i == 0 else (right_x + radius, 943)
-                leader = kit.connect(p.s, (start, cy), (end, cy), color="B5B5B5", width=0.9)
-                # Ellipse ports use 2 (left) and 6 (right). The public connector
-                # methods move endpoints as if every shape were a rectangle.
+                x = CONTENT_L + SPACE["lg"] if i == 0 else col_x(9)
+                start, end = (x + 233, left_x - radius) if i == 0 else (right_x + radius, x)
+                leader = kit.connect(p.s, (start, cy), (end, cy), color=NEUTRAL[300], weight="detail")
                 if i == 0:
                     leader._connect_end_to(left_circle, 2)
                 else:
                     leader._connect_begin_to(right_circle, 6)
-                _text(p, x, 344, 233, 132, detail, 12, color=GRAY, bold=False,
-                      align=PP_ALIGN.RIGHT if i == 0 else PP_ALIGN.LEFT)
+                text(p, x, 340, 233, 132, detail, "detail", color=MUTED,
+                     align=RIGHT if i == 0 else LEFT)
             else:
-                _text(p, cx - 116, 424, 232, 37, detail, 12, color=GRAY, bold=False, align=CENTER)
+                text(p, cx - 116, 410, 232, 32, detail, "detail", color=MUTED, align=CENTER)
 
     label, detail, icon = common
     if icon:
-        kit.icon(p.s, 640, cy - 41, 26, icon)
+        _icon(kit, p, CONTENT_CX, cy - 34, 24, icon, color=WHITE)
     frame = lens.text_frame
     frame.vertical_anchor = MID
     frame.auto_size = MSO_AUTO_SIZE.NONE
     frame.margin_left = frame.margin_right = Pt(5)
-    frame.margin_top = Pt(12 if icon else 0)
+    frame.margin_top = Pt(14 if icon else 0)
     frame.margin_bottom = Pt(0)
-    p.runs(frame, [(label, 14, True, WHITE)], align=CENTER, space=1.25)
+    p.runs(frame, [(label, TYPE["body"], True, WHITE)], align=CENTER, space=T.LINE_SPACING)
     if detail:
-        p.runs(frame, [(detail, 10, False, WHITE)], align=CENTER, space=1.25, first=False)
+        p.runs(frame, [(detail, TYPE["caption"], False, WHITE)], align=CENTER,
+               space=T.LINE_SPACING, first=False)
 
 
 def _set_subset(p, kit, items):
-    outer = p.rect(160, 159, 960, 459, fill=CARDBG, line=LINE, lw=1)
+    outer = card(p, col_x(1), 208, span_w(10), 384, tone="inset")
     outer.name = "Superset boundary"
-    inner = p.rect(361, 333, 558, 207, fill=WHITE, line=RED, lw=1.6)
+    inner = card(p, col_x(3), 352, span_w(6), 192, tone="raised")
+    p.line(col_x(3), 352, col_x(3) + span_w(6), 352, color=RED, weight="emphasis")
     inner.name = "Subset boundary"
-    for (label, detail, icon), y in zip(items, (237, 434)):
-        if icon:
-            kit.icon(p.s, 640, y - 40, 28, icon, tint=kit.primary)
-        _text(p, 388, y - 16, 504, 55, label, 21, align=CENTER)
+    for (label, detail, icon), y in zip(items, (284, 440)):
+        _icon(kit, p, CONTENT_CX, y - 34, 26, icon)
+        text(p, col_x(3), y - 10, span_w(6), 40, label, "lead", bold=True, align=CENTER)
         if detail:
-            _text(p, 405, y + 39, 470, 34, detail, 12, color=GRAY, bold=False, align=CENTER)
+            text(p, col_x(3), y + 34, span_w(6), 28, detail, "detail", color=BODY, align=CENTER)
 
 
 def _set_disjoint(p, kit, items):
-    for cx, (label, detail, icon) in zip((348, 932), items):
-        region = p.rect(cx - 238, 219, 476, 318, fill=CARDBG, line=LINE, lw=1)
+    for cx, (label, detail, icon) in zip((col_x(1) + span_w(4) / 2 + 24, col_x(7) + span_w(4) / 2 - 24), items):
+        width = span_w(5)
+        region = card(p, cx - width / 2, 232, width, 320, tone="raised")
         region.name = label
-        if icon:
-            kit.icon(p.s, cx, 314, 38, icon, tint=kit.primary)
-        _text(p, cx - 207, 338, 414, 76, label, 24, align=CENTER)
+        p.line(cx - width / 2, 232, cx + width / 2, 232, color=RED, weight="emphasis")
+        _icon(kit, p, cx, 322, 36, icon)
+        text(p, cx - width / 2 + SPACE["lg"], 356, width - 2 * SPACE["lg"], 44, label,
+             "display", bold=True, align=CENTER)
         if detail:
-            _text(p, cx - 191, 418, 382, 70, detail, 14, color=GRAY, bold=False, align=CENTER)
+            text(p, cx - width / 2 + SPACE["xl"], 412, width - 2 * SPACE["xl"], 56, detail,
+                 "body", color=MUTED, align=CENTER)
 
 
+# ------------------------------------------------------------------ entry point
 def build_geometry_page(spec, prs=None, output_path=None):
     """Build a page from {archetype, title, items, center?, link_label?, colors?}.
 
     An item is a string or {label, detail?, icon?}. A stack can set focus_item.
-    An explicit null icon
-    suppresses suggestions. Return (presentation, slide).
+    An explicit null icon suppresses suggestions. Return (presentation, slide).
     """
     arch = spec["archetype"]
     if arch not in ARCHETYPES:
@@ -528,30 +668,30 @@ def build_geometry_page(spec, prs=None, output_path=None):
     if arch == "stage_band" and not all(isinstance(label, str) and label.strip() for label, _, _ in items):
         raise ValueError("连续阶段带需要为每个阶段填写名称。")
     focus = spec.get("focus_item")
-    if focus is not None and (arch != "cylinder_stack" or not isinstance(focus, int) or not 1 <= focus <= count):
-        raise ValueError("focus_item must be a valid 1-based layer index.")
+    if focus is not None and (arch not in ("cylinder_stack", "donut", "sunburst")
+                              or not isinstance(focus, int) or not 1 <= focus <= count):
+        raise ValueError("focus_item must be a valid 1-based index.")
+
     if prs is None:
         prs, slide = PB.blank_slide()
     else:
-        if (prs.slide_width, prs.slide_height) != (E(1280), E(720)):
+        if (prs.slide_width, prs.slide_height) != (E(T.CANVAS_W), E(T.CANVAS_H)):
             raise ValueError("GeoKit pages require a 1280 × 720 canvas.")
         layout = min(prs.slide_layouts, key=lambda layout: len(layout.placeholders))
         slide = prs.slides.add_slide(layout)
         for shape in list(slide.shapes):
             shape._element.getparent().remove(shape._element)
-    slide._element.set("showMasterSp", "0")
-    slide.background.fill.solid()
-    slide.background.fill.fore_color.rgb = WHITE
-    p, kit = P(slide), GeoKit(light="DED9D9")
-    PB.title_signature(p)
-    _text(p, 72, 17, 1060, 70, spec.get("title", "几何图"), 29)
-    if spec.get("subtitle"):
-        _text(p, 72, 122, 1060, 38, spec["subtitle"], 12, color=GRAY, bold=False)
-    if spec.get("page_no"):
-        _text(p, 1155, 47, 53, 42, str(spec["page_no"]), 11, color=GRAY, align=PP_ALIGN.RIGHT)
-    if spec.get("sidebar"):
-        _text(p, 72, 681, 230, 25, spec["sidebar"], 11, color=GRAY, bold=False)
+        slide._element.set("showMasterSp", "0")
+        slide.background.fill.solid()
+        slide.background.fill.fore_color.rgb = T.rgb(T.SURFACE["page"])
+
+    p, kit = P(slide), GeoKit()
+    chrome(p, spec.get("title", "几何图"), spec.get("subtitle"),
+           page_no=spec.get("page_no"), section=spec.get("section"))
+    ground(p)
     colors = spec.get("colors")
+    index = None if focus is None else focus - 1
+
     if arch == "swimlane":
         _swimlane(p, kit, items, lanes, step_lanes)
     elif arch == "branch_tree":
@@ -578,7 +718,7 @@ def build_geometry_page(spec, prs=None, output_path=None):
     elif arch == "cylinder_stack":
         _stack(p, kit, items, colors, focus)
     elif arch in ("donut", "sunburst"):
-        _arc(p, kit, items, arch, colors, spec.get("center"))
+        _arc(p, kit, items, arch, colors, spec.get("center"), focus=index)
     elif arch in ("funnel", "pyramid_inverted"):
         _taper(p, kit, items, arch, colors)
     elif arch == "hub":
@@ -593,8 +733,10 @@ def build_geometry_page(spec, prs=None, output_path=None):
 
 
 if __name__ == "__main__":
+    import tempfile
     spec = {
-        "archetype": "flow", "title": "模型适配流程",
+        "archetype": "flow", "title": "模型适配流程", "subtitle": "六个阶段",
+        "page_no": 1, "section": "示例",
         "items": ["确认模型", "准备环境", "加载权重", "验证精度", "对比性能", "形成部署指引"],
     }
     out = os.path.join(tempfile.gettempdir(), "geopage_demo.pptx")

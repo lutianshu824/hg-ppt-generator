@@ -30,18 +30,22 @@ from pptx import Presentation
 from pptx.util import Pt, Emu
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
 from PIL import Image
 
-PX = 9525
-def E(px): return Emu(int(px * PX))
+import design_tokens as T
+from design_tokens import E, strip_style
 
-# palette
-RED=RGBColor(0xB0,0x1F,0x24); DRED=RGBColor(0x80,0x00,0x20); WHITE=RGBColor(0xFF,0xFF,0xFF)
-INK=RGBColor(0x26,0x26,0x26); GRAY=RGBColor(0x72,0x72,0x72); LGRAY=RGBColor(0x9A,0x9A,0x9A)
-MGRAY=RGBColor(0x55,0x55,0x55); CARDBG=RGBColor(0xF7,0xF2,0xF2); BOXBG=RGBColor(0xFA,0xF5,0xF5)
-PINK=RGBColor(0xFF,0xD9,0xDB); UNDER=RGBColor(0xE6,0xD5,0xD6); ICBG=RGBColor(0xC7,0x3A,0x3F)
-REDBG=RGBColor(0xFB,0xEA,0xEA); BOXHEX='#FAF5F5'
+PX = 9525
+
+# Palette — the legacy names stay because hand-built pages and recolored decks
+# still reference them, but every value now comes from design_tokens so a change
+# there reaches both page paths.
+RED=T.rgb(T.RED); DRED=T.rgb(T.BRAND[900]); WHITE=T.rgb(T.WHITE)
+INK=T.rgb(T.INK); GRAY=T.rgb(T.MUTED); LGRAY=T.rgb(T.NEUTRAL[400])
+MGRAY=T.rgb(T.NEUTRAL[700]); CARDBG=T.rgb(T.SURFACE["ground"]); BOXBG=T.rgb(T.NEUTRAL[50])
+PINK=T.rgb(T.BRAND[200]); UNDER=T.rgb(T.NEUTRAL[200]); ICBG=T.rgb(T.BRAND[500])
+REDBG=T.rgb(T.BRAND[50]); BOXHEX='#'+T.NEUTRAL[50]
 
 from paths import GREY_TEMPLATE
 DEFAULT_TEMPLATE=GREY_TEMPLATE
@@ -52,9 +56,14 @@ def vw(s, size=8.5):
     Use for sizing pills/badges so text doesn't wrap or overflow."""
     return sum((1.05*size) if ord(c) > 0x2e80 else (0.6*size) for c in s)
 
-def blank_slide(template=DEFAULT_TEMPLATE, layout=CONTENT_LAYOUT):
-    """Return (prs, slide): a single blank content slide on the grey template
-    (keeps the template background image). All template slides removed first."""
+def blank_slide(template=DEFAULT_TEMPLATE, layout=CONTENT_LAYOUT, ground="vector"):
+    """Return (prs, slide): one blank content slide, template slides removed.
+
+    ground="vector" (default) hides the master's photo backdrop and paints the
+    token page colour, so hand-built pages and GeoKit pages share one identity.
+    ground="template" keeps the grey template's city backdrop for decks that
+    were designed around it.
+    """
     prs = Presentation(template)
     while len(prs.slides) > 0:
         rId = prs.slides._sldIdLst[0].get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
@@ -62,19 +71,46 @@ def blank_slide(template=DEFAULT_TEMPLATE, layout=CONTENT_LAYOUT):
         prs.slides._sldIdLst.remove(prs.slides._sldIdLst[0])
     s = prs.slides.add_slide(prs.slide_layouts[layout])
     for sh in list(s.shapes): sh._element.getparent().remove(sh._element)
+    if ground == "vector":
+        s._element.set("showMasterSp", "0")
+        s.background.fill.solid()
+        s.background.fill.fore_color.rgb = T.rgb(T.SURFACE["page"])
     return prs, s
+
+def _col(value):
+    """Accept a hex string or an RGBColor. Tokens hand out hex, hand-built pages
+    hand out RGBColor, and a type error deep inside a draw call is a bad place
+    to discover which one a caller used."""
+    return value if isinstance(value, RGBColor) else T.rgb(value)
+
 
 class P:
     """Thin python-pptx wrapper, all coords in 1280x720 px (EMU=px*9525)."""
     def __init__(self, slide): self.s = slide
-    def rect(self,x,y,w,h,fill=None,line=None,lw=1.0,rounded=False,oval=False):
+    def rect(self,x,y,w,h,fill=None,line=None,lw=None,rounded=False,oval=False,radius=None):
+        """`radius` is absolute px. The old `rounded=True` used python-pptx's
+        default 0.16667 of the short side, which turned a 480x300 card into a
+        50px blob; a ratio is not a design token."""
         shp=MSO_SHAPE.OVAL if oval else (MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE)
-        sh=self.s.shapes.add_shape(shp,E(x),E(y),E(w),E(h)); sh.shadow.inherit=False
-        if fill is not None: sh.fill.solid(); sh.fill.fore_color.rgb=fill
+        sh=self.s.shapes.add_shape(shp,E(x),E(y),E(w),E(h)); strip_style(sh)
+        if rounded and not oval:
+            px = T.RADIUS["card"] if radius is None else radius
+            sh.adjustments[0]=T.radius_adj(w,h,px)
+        if fill is not None: sh.fill.solid(); sh.fill.fore_color.rgb=_col(fill)
         else: sh.fill.background()
-        if line is not None: sh.line.color.rgb=line; sh.line.width=Pt(lw)
+        if line is not None: sh.line.color.rgb=_col(line); sh.line.width=Pt(lw or T.STROKE["structure"])
         else: sh.line.fill.background()
         return sh
+    def line(self,x1,y1,x2,y2,color=None,weight="structure",dashed=False):
+        """Native connector — crisper than a 1px rectangle at any zoom."""
+        c=self.s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT,E(x1),E(y1),E(x2),E(y2))
+        strip_style(c)
+        c.line.color.rgb=_col(color if color is not None else T.NEUTRAL[300])
+        c.line.width=Pt(T.STROKE[weight])
+        if dashed:
+            from pptx.enum.dml import MSO_LINE_DASH_STYLE
+            c.line.dash_style=MSO_LINE_DASH_STYLE.DASH
+        return c
     def tb(self,x,y,w,h,anchor=None):
         t=self.s.shapes.add_textbox(E(x),E(y),E(w),E(h)); tf=t.text_frame; tf.word_wrap=True
         tf.margin_left=0;tf.margin_right=0;tf.margin_top=0;tf.margin_bottom=0
@@ -86,7 +122,7 @@ class P:
         p.alignment=align
         if space: p.line_spacing=space
         for txt,sz,bd,col in parts:
-            r=p.add_run(); r.text=txt; r.font.size=Pt(sz); r.font.bold=bd; r.font.color.rgb=col; r.font.name='Microsoft YaHei'
+            r=p.add_run(); r.text=txt; r.font.size=Pt(sz); r.font.bold=bd; r.font.color.rgb=col; r.font.name=T.FONT_CJK
         return p
     def para(self,x,y,w,h,txt,size,bold,color,align=PP_ALIGN.LEFT,space=None,anchor=None):
         return self.runs(self.tb(x,y,w,h,anchor),[(txt,size,bold,color)],align,space)
@@ -94,7 +130,7 @@ class P:
         """Rounded pill auto-sized to text. align_right: right edge x (right-justify)."""
         w=vw(text,size)+padx*2
         px=(align_right-w) if align_right is not None else x
-        self.rect(px,y,w,h,fill=fill,rounded=True)
+        self.rect(px,y,w,h,fill=fill,rounded=True,radius=h/2)
         self.para(px,y,w,h,text,size,bold,textcol,align=PP_ALIGN.CENTER,anchor=MSO_ANCHOR.MIDDLE)
         return w
     def pic_cover(self,path,x,y,w,h):
@@ -122,15 +158,34 @@ def title_signature(p):
     return bar
 
 
-def header(p, title, sub, pn, sidebar_label):
-    """Standard 海光 page chrome: title(21pt red)+sub(10pt gray)+red bar +
-    page-number top-right + red vertical sidebar."""
-    p.para(43,22,800,34,title,21,True,RED)
-    p.para(43,57,800,20,sub,10,False,GRAY)
-    p.rect(43,80,54,5,fill=RED)
-    p.para(1168,24,92,24,pn,11,True,RGBColor(0xB5,0xB5,0xB5),align=PP_ALIGN.RIGHT)
-    p.rect(24,100,30,556,fill=RED)
-    p.para(24,108,30,540,'\n'.join(sidebar_label),12,True,WHITE,align=PP_ALIGN.CENTER,space=1.0,anchor=MSO_ANCHOR.TOP)
+def chrome(p, title, sub=None, page_no=None, section=None):
+    """The one page frame. Both page paths call this, so a deck that mixes
+    GeoKit pages and hand-built pages still reads as one deck.
+
+    Before: geometry_page drew a 29pt black title with no footer, page_builder
+    drew a 21pt red title with a sidebar and a page number, and mixing the two
+    modes produced a deck that looked like two decks.
+    """
+    title_signature(p)
+    p.para(T.MARGIN_X, 17, T.CONTENT_W - 120, 66, title, T.TYPE["title"], True, INK,
+           anchor=MSO_ANCHOR.MIDDLE)
+    if sub:
+        p.para(T.MARGIN_X, 92, T.CONTENT_W - 120, 24, sub, T.TYPE["subtitle"], False, GRAY)
+    # Ground rule: turns the empty strip under the content into a horizon the
+    # composition stands on, instead of an unfinished bottom edge.
+    p.line(T.CONTENT_L, T.BASELINE_Y, T.CONTENT_R, T.BASELINE_Y,
+           color=T.rgb(T.NEUTRAL[200]), weight="detail")
+    if section:
+        p.para(T.CONTENT_L, T.FOOTER_Y, 600, 20, section, T.TYPE["caption"], False, GRAY)
+    if page_no is not None:
+        p.para(T.CONTENT_R - 80, T.FOOTER_Y, 80, 20, str(page_no), T.TYPE["caption"], True,
+               GRAY, align=PP_ALIGN.RIGHT)
+
+
+def header(p, title, sub, pn, sidebar_label=None):
+    """Backwards-compatible wrapper. The old sidebar is gone: a red column down
+    the left edge fought the title signature and cost 54px of content width."""
+    chrome(p, title, sub, page_no=pn, section="/".join(sidebar_label) if sidebar_label else None)
 
 def red_strip(p, x, y, w, h, label, body_builder):
     """Bottom red strip with translucent label pill; body_builder(start_x) draws content."""

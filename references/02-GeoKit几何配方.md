@@ -1,6 +1,6 @@
 # 02 · GeoKit 几何配方
 
-`scripts/ppt_geometry.py` 提供原生几何、连接线和语义图标。`scripts/geometry_page.py` 负责整页组合，默认白底，按海光红、近黑与暖粉组织主次。
+`scripts/ppt_geometry.py` 提供原生几何与连接线，`scripts/vector_icons.py` 提供原生矢量图标，`scripts/geometry_page.py` 负责整页组合。所有色值、线宽、圆角、间距、网格取自 `scripts/design_tokens.py`。
 
 ## 固定页眉
 
@@ -50,10 +50,14 @@ prs, slide = build_geometry_page(spec)
 | 堆叠圆柱 | `kit.cylinder_stack(slide, cx, top_y, n=3, w=300, body_h=90, gap=14)` | 原圆柱造型。整页技术栈默认采用浅底横层 | 2–5 |
 | 中心辐射 | `kit.hub(slide, cx, cy, n_per_side=4, card_w=235, card_h=80, margin=60, slide_w=1280, ring_outer=200)` | 一核多支、统领辐射 | 4–8 |
 | 倒金字塔 | `kit.pyramid_inverted(slide, cx, top_y, n=3, top_w=300, height=240, gap=6)` | 层层聚焦、占比收敛 | 3–4 |
-| 分层山峰 | `kit.mountain(slide, cx=640, base_y=680, width=1280, height=440, layers=2)` | 攀登历程、发展史 | 4–9 |
+| 分层山脊 | `kit.mountain(slide, left, right, base_y, height, apex_x)` | 攀登历程、发展史 | 4–9 |
 | 对角阶梯 | `kit.ladder(slide, x0=80, y0=560, n=5, x_step=234, y_step=-58, node_d=88, icons=None, icon_size=46)` | 阶段递进、拾级而上 | 3–6 |
 
 `ladder` 的组件默认参数来自原版式。整页构建按节点数计算步距，6 个节点含标签都在画布内。辐射图用左右独立项数支持奇数项，`center` 可写中心概念。
+
+**山峰是山脊，不是对称峰。** 对称峰会把最后一个节点放到下坡上，读起来是"起来了又下去"。`mountain()` 的顶点在 80% 处，`mountain_slope_y()` 按轮廓反算每个节点的 y，节点因此全部落在上升沿上。旧版按固定斜率摆节点，最后一个会飞出山体。
+
+**半圆用自由形状，不用 blockArc。** `blockArc` 是整圆预设，半圆用它会带一个两倍高的包围盒：越出画布、在 PowerPoint 里难选中、让"页外对象 0"的检查失效。`_ring_segment()` 按 3° 步长生成自由形状，包围盒就是墨迹本身。
 
 ## 连续阶段带
 
@@ -90,15 +94,21 @@ prs, slide = build_geometry_page(spec)
 
 ## 语义图标
 
-优先选 `SEMANTIC_ICONS` 里的 18 个常用语义键。图标复用 `assets/icons/` 的 PNG 素材。嵌入时裁掉透明外边，按长边统一视觉尺寸并保留宽高比，随节点底色使用海光红或白。
+34 个图标，全部在 `scripts/vector_icons.py` 里以 24×24 网格的路径命令定义，输出为原生 `custGeom` + `a:ln` 描边。**不是 PNG**——旧版嵌入 324 张位图，19 页里有 77 个 PICTURE；而且语义键指错了图：`chip` 是节点连线图、`verify` 是天平、`server` 是台式机，`benchmark` 和 `monitor` 指向同一个文件。
+
+写法规则，破了就不成套：24×24 画布、2..22 有效区、2 单位线宽、圆头圆角、盒子圆角 2 单位、一图一个意思、2–6 个图元、不填色。
 
 | 用途 | 语义键 |
 |---|---|
-| 硬件与拓扑 | `server`、`router`、`network`、`chip`、`cloud` |
-| 软件与数据 | `api`、`model`、`toolkit`、`data`、`cache`、`container` |
-| 验证与交付 | `verify`、`benchmark`、`monitor`、`document`、`security`、`search`、`delivery` |
+| 硬件与拓扑 | `server`、`router`、`network`、`chip`、`memory`、`cloud` |
+| 软件与数据 | `api`、`model`、`toolkit`、`data`、`cache`、`container`、`terminal`、`layers`、`grid` |
+| 验证与交付 | `verify`、`benchmark`、`monitor`、`document`、`security`、`search`、`delivery`、`check` |
+| 流程与时间 | `flow`、`branch`、`link`、`clock`、`calendar`、`flag`、`target`、`arrow_right` |
+| 人与状态 | `user`、`warning`、`gauge` |
 
-`items[].icon` 支持语义键、原 PNG 文件名及绝对路径。原有 `icons=[...]` 仍按位置覆盖。省略图标时按标签匹配，未知或歧义项留空，横向流程可用步骤编号。显式写 `icon=None` 可关闭该项建议。
+`items[].icon` 只接受语义键；**未知键返回 None，不替换成别的图**——错的图标比没有图标更糟，它会被读成一个论断。省略时按标签走 `suggest_icon()`（最长别名匹配，同长歧义返回 None，排序后取首个因此结果确定）。显式写 `icon=None` 关闭建议。
+
+`size` 传的是**有效区**宽度，不是 24 画布，所以 24px 的图标就是 24px 墨迹，与留白无关。圆形图标额外乘 1.06 光学补偿，否则和方形图标并排时显得小。
 
 ## 版式与渲染检查
 

@@ -4,7 +4,9 @@ PPT 配色、排版和原生可编辑生成。旧模板是构图参考卡库。
 
 ## 功能
 
-- **GeoKit**按信息关系生成可编辑的技术图、流程图和对照页。
+- **设计系统**：`scripts/design_tokens.py` 统一色、线宽、圆角、间距、网格、字号；绘图代码里不出现字面量。
+- **GeoKit** 按信息关系生成可编辑的技术图、流程图和对照页。
+- **原生矢量图标**：`scripts/vector_icons.py` 的 34 个语义键，输出 `custGeom` 描边，不是 PNG。
 - **定制页**用原生对象搭建，先核对 HTML 预览。
 - **换色**使用海光色板处理已有 PPT。
 - **humanizer-zh 集成**：列出需润色的中文字段，跳过纯数字/英文/产品代号
@@ -87,6 +89,14 @@ python3 scripts/auto_layout.py
 
 成功时生成 `geokit_demo.pptx`，包含总分树和同维度对照两页。
 
+交付前再跑一遍视觉系统机检：
+
+```bash
+python3 scripts/qa_vector.py /path/to/deck.pptx
+```
+
+ERROR 必须清零（位图、非三档线宽/圆角、文字对比度、越界、未知图标、字号下限）。WARN 是底部留白、红色面积、网格对齐，需要人眼判断。
+
 ### 6. （可选）安装humanizer-zh skill
 
 中文文案润色用。无humanizer-zh也能跑，但中文会带AI腔。
@@ -119,7 +129,7 @@ hg-ppt-generator/
 ├── SKILL.md                 skill元数据+核心规则
 ├── INSTALL.md               本文档
 ├── requirements.txt         Python依赖
-├── scripts/                 GeoKit、原生页构建与换色
+├── scripts/                 design_tokens / vector_icons / GeoKit / 原生页构建 / qa_vector / 换色
 ├── data/                    参考册索引
 ├── assets/
 │   └── icons/               PNG 语义图标

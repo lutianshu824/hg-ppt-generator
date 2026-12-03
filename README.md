@@ -95,3 +95,7 @@ MIT — see [LICENSE](LICENSE).
 ---
 
 *Maintained as a Claude Code skill. Pattern library and mapping decision tree updated with each production project.*
+
+## 设计系统
+
+页面视觉由三个模块决定：`scripts/design_tokens.py`（色阶、线宽、圆角、间距、网格、字号）、`scripts/vector_icons.py`（34 个原生矢量图标）、`scripts/qa_vector.py`（逐页机检）。改动请改这三处，不要改绘图代码里的字面量。
