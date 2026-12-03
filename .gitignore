@@ -22,3 +22,6 @@ data/templates_schema.json
 data/templates_classified.json
 data/templates_core_slots.json
 data/templates_tagged.json
+
+# Local codegraph index (machine-local)
+.codegraph/
