@@ -1,13 +1,12 @@
 # hg-ppt-generator Skill — 安装与使用指南
 
-PPT自动套用与配色美化skill。模板池共287页：标准模板 `template-101.pptx` 191页（DNAPPT 101页 + 曙光智算 90页）+ 商务模板 `template-096.pptx` 96页；检索池269页，即287页剔除18页错分页（名单见 `data/pool_exclusions.json`）。
+PPT 配色、排版和原生可编辑生成。旧模板是构图参考卡库。
 
 ## 功能
 
-- **自动选模板**：按 category 自动选最合适的页
-- **语义 key 填充**：用 `title` / `kpi_value_N` / `toc_item_N` 等填字段，无需查 shape 索引
-- **自动缩字号**：文字超长按比例缩，8pt 为硬护栏；**低于 10pt 会在构建时汇总报出**（10pt 是设计默认）
-- **子集导出**：按 plan 顺序裁剪，只输出需要的页
+- **GeoKit**按信息关系生成可编辑的技术图、流程图和对照页。
+- **定制页**用原生对象搭建，先核对 HTML 预览。
+- **换色**使用海光色板处理已有 PPT。
 - **humanizer-zh 集成**：列出需润色的中文字段，跳过纯数字/英文/产品代号
 
 ## 安装
@@ -79,29 +78,14 @@ pdftoppm -png -r 200 /tmp/out.pdf /tmp/q
 
 ### 5. 验证安装
 
-三个自检都是纯 Python、秒级、不需要外部命令。先切到 skill 根目录：
+在 skill 根目录运行 GeoKit 自检：
 
 ```bash
 cd "$SKILL"
 python3 scripts/auto_layout.py
 ```
 
-成功输出：`built: <临时目录>/bw150_e2e.pptx (7 slides)`
-
-另外两个更适合当门禁：
-
-```bash
-python3 scripts/test_merge.py
-# 6/6 passed
-
-python3 autoresearch-pick/run_eval.py
-# top1 命中 17/20 = 85%   top3 命中 19/20 = 95%   含垃圾页 0/20 = 0%   top1平局 6/20 = 30%
-```
-
-- `test_merge.py` 是跨模板合并不变量 6 例，应输出 `6/6 passed`。
-- `run_eval.py` 是检索质量评测 20 例，应输出 `top1 85% / top3 95% / 垃圾页 0% / 平局 30%`。
-
-这两个跑不过，说明索引或模板池有问题，别急着出 deck。
+成功时生成 `geokit_demo.pptx`，包含总分树和同维度对照两页。
 
 ### 6. （可选）安装humanizer-zh skill
 
@@ -109,48 +93,24 @@ python3 autoresearch-pick/run_eval.py
 
 ## 调用方式
 
-### Python脚本
-
-```python
-import sys, os
-SKILL = os.environ.get("SKILL", "/path/to/hg-ppt-generator")   # 指向你放 skill 的目录
-sys.path.insert(0, os.path.join(SKILL, "scripts"))
-from auto_layout import auto_build
-
-outline = [
-    {"request": {"category": "cover", "title_chars": 14},
-     "fields": {"title": "项目周报", "subtitle_1": "汇报人 张三  2026年5月"}},
-    {"request": {"category": "dashboard", "kpi_count": 4},
-     "fields": {"title": "本周关键指标", "kpi_value_1": "92%"}},
-]
-auto_build(outline, "/tmp/output.pptx")
-```
-
-完整 outline 写法、`request.text` 为什么必须写、以及几何页路由，见 `SKILL.md`「自动套模板」节。
+Python 用法见 [QUICKSTART.md](QUICKSTART.md)。`auto_build()` 接收 `category="geometry"` 的提纲，每页按 GeoKit 配方生成。
 
 ### Claude Code 会话调用
 
-直接在会话里说"做一份PPT"即可，Claude 会调本 skill 并依次：推断 outline → 调 humanizer-zh 润色中文 → 调 `auto_build` 出 pptx。
+在会话里提出 PPT 任务后，先选构图、润色中文和预览，再按主技能的交付流程生成 PPTX。
 
 ## 规则与索引在哪（避免两处口径不一致）
 
-本文只讲安装与运行。规则、标签、槽位、配色、索引速查都只有一份，在：
+安装后按需要查看以下说明。
 
 | 要查什么 | 去哪 |
 |---|---|
 | 排版/审美/字号/颜色/文案 | `references/01-审美与版式铁律.md` |
 | 几何图（环/漏斗/辐射/阶梯…） | `references/02-GeoKit几何配方.md` |
 | python-pptx / 裸 XML / recolor 踩坑 | `references/03-PPTX工程踩坑.md` |
-| 语义标签 12+4 类、语义槽 key、模板池口径、两张页码速查表、重建索引 | `references/04-模板池与检索.md` |
+| 参考模板、原页页码与对应配方 | `references/04-模板池与检索.md` |
 | 交付流程、验收清单、数据诚信 | `references/05-交付与验收.md` |
 | 核心规则（humanizer 前置、配色、红底、原生可编辑） | `SKILL.md` |
-
-查某页有哪些可填槽：
-
-```python
-from fill_template import load_slot_index, list_slots
-list_slots(7, load_slot_index())     # 打印 slide 7 的所有可填字段
-```
 
 ## 目录结构
 
@@ -159,43 +119,16 @@ hg-ppt-generator/
 ├── SKILL.md                 skill元数据+核心规则
 ├── INSTALL.md               本文档
 ├── requirements.txt         Python依赖
-├── scripts/                 20个Python脚本（17个顶层 + recolor/子目录3个）
-├── data/                    模板语义索引与槽位数据（含 merged 索引，覆盖287页模板池）
+├── scripts/                 GeoKit、原生页构建与换色
+├── data/                    参考册索引
 ├── assets/
-│   └── icons/               324个矢量图标，运行时由 ppt_geometry.py 读取
-├── autoresearch-pick/       检索质量评测（run_eval.py + ground_truth.json，20例）
+│   └── icons/               PNG 语义图标
 └── templates/
-    ├── template-101.pptx         191页标准母版（DNAPPT 101 + 曙光智算 90）
-    ├── template-096.pptx         96页商务母版
+    ├── template-101.pptx         标准参考册
+    ├── template-096.pptx         商务参考册
     ├── 海光模板-灰色背景.pptx      灰底母版（page_builder / geometry_page 的底板，paths.GREY_TEMPLATE）
     └── 海光模板-蓝色背景.pptx      蓝底母版（paths.BLUE_TEMPLATE）
 ```
-
-## 重建数据（罕用）
-
-标准模板 —— `templates/template-101.pptx` 或 `data/manual_index.md` 改动时：
-
-```bash
-cd "$SKILL/scripts"
-python3 extract_schema.py
-python3 classify_slots.py
-python3 merge_core_slots.py
-python3 tag_templates.py
-python3 build_slot_index.py
-```
-
-商务模板 —— `templates/template-096.pptx` 或 `data/business_report_index.md` 改动时（重建 `business_slot_index.json` 并合入 `slot_index_merged.json`）：
-
-```bash
-cd "$SKILL/scripts"
-python3 integrate_business.py
-```
-
-## 限制
-
-- multi_column的卡片聚类按x位置粗略分桶，复杂版式可能错配
-- TOC识别依赖 manual_index.md 手工标注，新增模板需手动加tag
-- 图表数据未自动更新——chart_text/chart_heavy页只填title，图表数据需手工改
 
 ## License
 
@@ -203,6 +136,4 @@ MIT — 自由使用、修改、分发，全文见 `LICENSE`。
 
 ## 模板出处
 
-`template-101.pptx` 191 页 = DNAPPT 101 页通用母版（已改为标准红配色）+ 曙光智算 90 页；`template-096.pptx` 96 页精选自 560 页 `02商务红配色.pptx`。合并 287 页，检索池 269 页。池口径与剔除名单见 `references/04-模板池与检索.md`。
-
-> 术语：「商务模板」专指 `template-096.pptx`（述职/汇报类）。DNAPPT 那 101 页属**标准模板**的一部分。
+两册出处、参考页与对应配方见[模板参考卡库](references/04-模板池与检索.md)。

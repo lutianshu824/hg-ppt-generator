@@ -25,16 +25,10 @@ pip3 install -r "$SKILL/requirements.txt"
 ```bash
 cd "$SKILL"
 python3 scripts/auto_layout.py
-# built: <临时目录>/bw150_e2e.pptx (7 slides)
-
-python3 scripts/test_merge.py
-# 6/6 passed
-
-python3 autoresearch-pick/run_eval.py
-# top1 命中 17/20 = 85%   top3 命中 19/20 = 95%   含垃圾页 0/20 = 0%   top1平局 6/20 = 30%
+# built: <临时目录>/geokit_demo.pptx (2 slides)
 ```
 
-后两项是索引与模板池的门禁，跑不过先修索引，别急着出 deck。
+打开示例，检查总分树的分支与同维度对照的表格能逐项编辑。
 
 ## 使用
 
@@ -50,10 +44,11 @@ sys.path.insert(0, os.path.join(SKILL, "scripts"))
 from auto_layout import auto_build
 
 outline = [
-    {"request": {"category": "cover", "title_chars": 14}, "fields": {"title": "项目周报"}},
-    {"request": {"category": "closing"}, "fields": {}},
+    {"request": {"category": "geometry", "archetype": "branch_tree"},
+     "fields": {"title": "Deployment plan", "center": "Service deployment",
+                "label_1": "Infrastructure", "label_2": "Validation"}},
 ]
 auto_build(outline, "/tmp/output.pptx")
 ```
 
-详见 INSTALL.md。
+在 [GeoKit 配方](references/02-GeoKit几何配方.md)查参数，在[参考卡库](references/04-模板池与检索.md)查原页构图。
